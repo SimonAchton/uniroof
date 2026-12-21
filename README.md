@@ -1,6 +1,6 @@
 # Uniroof
 
-A Windows desktop app that puts Claude, GPT and other coding agents in one window.
+A desktop app for Windows, macOS and Linux that puts Claude, GPT and other coding agents in one window.
 
 - All your chats in one list, whichever AI they use. Chats can message each other.
 - Each message goes to the model that fits it best, or costs least: quick questions to small models, hard work to the strongest ones. See [docs/MODEL_ROUTING.md](docs/MODEL_ROUTING.md).
@@ -21,7 +21,12 @@ Claude and GPT run through their makers' own programs, signed in with your own a
 
 ## Run it
 
-Needs Node.js, and the OpenAI Codex app installed for the GPT side (the app uses the `codex.exe` it installs). Claude comes with the npm packages.
+Needs Node.js. Claude comes with the npm packages. For the GPT side, install OpenAI's own program once and sign in:
+
+- Windows and macOS: the ChatGPT/Codex desktop app. On a Mac without it, a `codex` on your PATH is used.
+- Linux: `npm install -g @openai/codex`
+
+On Linux, npm compiles the terminal part, which needs Python, `make` and a C++ compiler (`build-essential` on Debian and Ubuntu).
 
 ```
 npm install
@@ -30,7 +35,18 @@ npm start
 
 For another coding agent, install its own program and sign in to it once; the app finds it on your PATH. Gemini CLI now serves paid API keys and Code Assist only; with a Google account use Antigravity CLI (`agy`).
 
-Package it for Windows with `node build.cjs`. The app goes to `dist/Uniroof-win32-x64/`.
+`node build.cjs` makes the program for the computer it runs on. Each system builds its own.
+
+| System | Result |
+|---|---|
+| Windows | `dist/Uniroof-win32-x64/Uniroof.exe` |
+| macOS, Apple silicon | `dist/Uniroof-darwin-arm64/Uniroof.app` |
+| macOS, Intel | `dist/Uniroof-darwin-x64/Uniroof.app` |
+| Linux | `dist/Uniroof-linux-x64/uniroof` |
+
+A Mac app built this way is signed for your own computer only. To give it to others, set `UNIROOF_SIGN` to the name of your Developer ID certificate, and have Apple notarise the result.
+
+The Linux version has not been tried on a real Linux computer yet.
 
 ## Tests
 

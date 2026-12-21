@@ -1,16 +1,19 @@
 'use strict';
 // Real shells for the terminal pane, kept per chat or project. Output is kept so a tab can be shown again and read by its chat.
-const fs = require('node:fs'); const path = require('node:path'); const os = require('node:os');
+const fs = require('node:fs'); const path = require('node:path'); const os = require('node:os'); const { WIN, MAC, userShell } = require('../platform.cjs');
 const KEEP = 200000;
 const strip = s => s.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '').replace(/\x1b\[(\d*)C/g, (_, n) => ' '.repeat(+n || 1)).replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '').replace(/\x1b[@-_]/g, '').replace(/[^\n]*\r(?!\n)/g, '').replace(/\r/g, '');
+// npm unpacks the small program that starts shells on macOS without the right to run it.
+function ready() { for (const arch of MAC ? ['arm64', 'x64'] : []) { const f = path.join(path.dirname(require.resolve('node-pty/package.json')), 'prebuilds', 'darwin-' + arch, 'spawn-helper'); try { if (!(fs.statSync(f).mode & 0o100)) fs.chmodSync(f, 0o755); } catch { /* not in this build */ } } }
 class Terminals {
   constructor(hub) { this.hub = hub; this.all = new Map(); this.seq = 0; }
-  shell() { const p = path.join(process.env.ProgramFiles || 'C:\\Program Files', 'PowerShell', '7', 'pwsh.exe'); return fs.existsSync(p) ? p : 'powershell.exe'; }
+  shell() { if (!WIN) return userShell(); const p = path.join(process.env.ProgramFiles || 'C:\\Program Files', 'PowerShell', '7', 'pwsh.exe'); return fs.existsSync(p) ? p : 'powershell.exe'; }
   list(owner) { return [...this.all.values()].filter(t => t.owner === owner).map(t => ({ id: t.id, name: t.name })); }
   open(owner, cwd, cols = 80, rows = 24) {
-    const pty = require('node-pty'); fs.mkdirSync(cwd, { recursive: true }); const env = { ...process.env }; for (const k of Object.keys(env)) if (/^(ELECTRON_|CLAUDECODE$|CLAUDE_CODE_)/i.test(k)) delete env[k];
+    ready(); const pty = require('node-pty'); fs.mkdirSync(cwd, { recursive: true }); const env = { ...process.env }; for (const k of Object.keys(env)) if (/^(ELECTRON_|CLAUDECODE$|CLAUDE_CODE_)/i.test(k)) delete env[k];
+    if (!WIN) { env.TERM_PROGRAM = 'Uniroof'; if (!env.LC_ALL && !env.LC_CTYPE) env.LANG ||= MAC ? 'en_US.UTF-8' : 'C.UTF-8'; } // without a language set, shells garble letters like æ
     const id = 't' + ++this.seq; const used = new Set(this.list(owner).map(t => t.name)); let n = 1; while (used.has('Terminal ' + n)) n++;
-    const p = pty.spawn(this.shell(), ['-NoLogo'], { name: 'xterm-256color', cols, rows, cwd: cwd || os.homedir(), env }); const t = { id, owner, name: 'Terminal ' + n, p, out: '' }; this.all.set(id, t);
+    const p = pty.spawn(this.shell(), WIN ? ['-NoLogo'] : MAC ? ['-l'] : [], { name: 'xterm-256color', cols, rows, cwd: cwd || os.homedir(), env }); const t = { id, owner, name: 'Terminal ' + n, p, out: '' }; this.all.set(id, t);
     p.onData(d => { t.out = (t.out + d).slice(-KEEP); this.hub.emit('event', { type: 'term', id, data: d }); });
     p.onExit(() => { if (this.all.delete(id)) this.hub.emit('event', { type: 'term-end', id, owner }); }); return { id, name: t.name };
   }
@@ -25,4 +28,4 @@ class Terminals {
     return l.map(t => `${t.name}:\n${strip(t.out).split('\n').map(x => x.trimEnd()).slice(-lines).join('\n')}`).join('\n\n');
   }
 }
-module.exports = { Terminals, strip };
+module.exports = { Terminals, strip, ready };

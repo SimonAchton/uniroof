@@ -1,12 +1,12 @@
 'use strict';
 const { app, BrowserWindow, ipcMain, dialog, shell, Notification, nativeTheme, Menu } = require('electron');
-const path = require('node:path'); const fs = require('node:fs'); const { execFile } = require('node:child_process'); const os = require('node:os'); const { pathToFileURL } = require('node:url');
+const path = require('node:path'); const fs = require('node:fs'); const os = require('node:os'); const { pathToFileURL } = require('node:url');
 // The app was called Switchboard until 21 Dec 2026 (briefly Trilume): its folders keep being used until ones with the new name exist, so no chat loses its path.
 const prefer = (now, was) => fs.existsSync(now) || !fs.existsSync(was) ? now : was;
 const DATA = process.env.UNIROOF_DATA || prefer(path.join(os.homedir(), '.uniroof'), path.join(os.homedir(), '.switchboard'));
 app.setPath('userData', path.join(DATA, 'window')); app.setAppUserModelId('Uniroof');
 const { search, Index } = require('./search.cjs'); const brief = require('./brief.cjs'); const copies = require('./copies.cjs'); const { instructions } = require('./peer-tools.cjs'); const { Store } = require('./store.cjs'); const { Hub, NAMES, uid } = require('./hub.cjs'); const { Claude } = require('./claude.cjs'); const { Codex } = require('./codex.cjs'); const { PeerHttp } = require('./mcp-http.cjs'); const { Acp } = require('./acp.cjs'); const agentKit = require('./agents.cjs'); const { Accounts } = require('./accounts.cjs'); const { Router } = require('./router.cjs'); const { Terminals } = require('./panes/terminal.cjs'); const { Browser } = require('./panes/browser.cjs'); const files = require('./panes/files.cjs');
-const { shape, state, act } = require('./shape.cjs');
+const { shape, state, act } = require('./shape.cjs'); const { WIN, MAC, fold, fullPath, endAll } = require('./platform.cjs');
 
 let win, hub, peer;
 if (!app.requestSingleInstanceLock()) app.quit();
@@ -18,8 +18,14 @@ else {
 let index;
 // Turns of a chat wait while its folder is being set up or put back.
 const hold = (id, work) => { const p = work.catch(() => {}).finally(() => hub.ready.delete(id)); hub.ready.set(id, p); };
-const commandsFor = root => ({ setup: '', cleanup: '', ...hub.store.data.settings.copies?.[root.toLowerCase()] });
+const commandsFor = root => ({ setup: '', cleanup: '', ...hub.store.data.settings.copies?.[fold(root)] });
+// Windows: see-through, drawn round by the page. macOS: the system's own window with its buttons over the page. Linux: a plain window with the page's buttons.
+const ICON = path.join(__dirname, '..', 'ui', WIN ? 'icon.ico' : 'icon.png'); const paper = () => nativeTheme.shouldUseDarkColors ? '#1e1e1e' : '#ffffff';
+const dress = () => WIN ? { transparent: true, frame: false, icon: ICON, backgroundColor: '#00000000' } : MAC ? { titleBarStyle: 'hidden', trafficLightPosition: { x: 20, y: 24 }, backgroundColor: paper() } : { frame: false, icon: ICON, backgroundColor: paper() };
+// No Close in the Mac's Window menu: closing the window quits the app, and Cmd+W is pressed too easily for that.
+const menus = () => [...(MAC ? [{ role: 'appMenu' }] : []), { role: 'editMenu' }, { label: 'View', submenu: [{ role: 'reload' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { role: 'resetZoom' }, { role: 'togglefullscreen' }, { role: 'toggleDevTools' }] }, ...(MAC ? [{ label: 'Window', submenu: [{ role: 'minimize' }, { role: 'zoom' }, { type: 'separator' }, { role: 'front' }] }] : [])];
 async function start() {
+  await fullPath();
   hub = new Hub(new Store(DATA)); hub.ready = new Map(); peer = new PeerHttp(hub); await peer.start(); index = new Index(path.join(DATA, 'search'), process.env.UNIROOF_HISTORY); if (!process.env.UNIROOF_DATA) setTimeout(() => index.update().catch(() => {}), 8000); // builds quietly after start-up
   const own = path.join(DATA, 'accounts'); hub.providers = { claude: new Accounts(hub, 'claude', own, a => new Claude(hub, DATA, a)), gpt: new Accounts(hub, 'gpt', own, a => new Codex(hub, peer, a)) };
   Accounts.tidy(own, hub.providers); hub.router = new Router(hub); for (const a of agentKit.catalogue(hub.store.data.settings)) addAgent(a);
@@ -30,11 +36,11 @@ async function start() {
   hub.on('event', e => { if (win && !win.isDestroyed()) win.webContents.send('event', e); });
   hub.on('attention', c => notify(c, 'Needs your answer'));
   hub.on('turn-end', (c, r) => { if (!r.stopped) notify(c, r.error ? 'Something went wrong' : 'Finished'); });
-  Menu.setApplicationMenu(Menu.buildFromTemplate([{ role: 'editMenu' }, { label: 'View', submenu: [{ role: 'reload' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { role: 'resetZoom' }, { role: 'togglefullscreen' }, { role: 'toggleDevTools' }] }]));
+  Menu.setApplicationMenu(Menu.buildFromTemplate(menus()));
   const b = hub.store.data.settings.bounds || { width: 1280, height: 860 };
-  win = new BrowserWindow({ ...b, minWidth: 720, minHeight: 480, title: 'Uniroof', autoHideMenuBar: true, show: false, transparent: true, frame: false, icon: path.join(__dirname, '..', 'ui', 'icon.ico'),
-    backgroundColor: '#00000000', webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false } });
-  shape(win, s => win.webContents.send('event', { type: 'window', ...s })); win.once('ready-to-show', () => win.show());
+  win = new BrowserWindow({ ...b, minWidth: 720, minHeight: 480, title: 'Uniroof', autoHideMenuBar: true, show: false, ...dress(),
+    webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false } });
+  shape(win, s => win.webContents.send('event', { type: 'window', ...s })); win.once('ready-to-show', () => win.show()); if (!WIN) nativeTheme.on('updated', () => { if (!win.isDestroyed()) win.setBackgroundColor(paper()); });
   const page = pathToFileURL(path.join(__dirname, '..', 'ui', 'index.html')).href;
   win.webContents.setWindowOpenHandler(({ url }) => { external(url); return { action: 'deny' }; });
   win.webContents.on('will-navigate', (e, url) => { if (url !== page) { e.preventDefault(); external(url); } });
@@ -47,13 +53,13 @@ async function start() {
   await win.loadURL(page);
 }
 app.on('window-all-closed', () => app.quit());
-// Everything is saved and every program we started is ended, then the process stops at once: waiting for Windows to tidy up shells can hang and would block the next start.
+// Everything is saved and every program we started is ended, then the process stops at once: waiting for the system to tidy up shells can hang and would block the next start.
 let leaving = false;
 app.on('will-quit', async e => {
   if (!hub || leaving) return; leaving = true; e.preventDefault(); hub.store.flush(); const pids = [...hub.providers.gpt.pids(), ...hub.terminals.pids(), ...Object.values(hub.providers).filter(x => x instanceof Acp).flatMap(x => x.pids())].filter(Boolean);
-  const kill = pids.length ? new Promise(r => execFile('taskkill', ['/f', '/t', ...pids.flatMap(p => ['/pid', String(p)])], { windowsHide: true }, r)) : null;
+  const kill = endAll(pids);
   hub.providers.claude.closeAll(); peer.stop(); await Promise.race([Promise.all([kill, ...hub.browser.sessions().map(s => { s.flushStorageData(); return s.cookies.flushStore(); })]).catch(() => {}), new Promise(r => setTimeout(r, 3000))]);
-  hub.store.flush(); process.kill(process.pid);
+  hub.store.flush(); process.kill(process.pid, 'SIGKILL');
 });
 
 function external(url) { if (/^https?:\/\//i.test(url)) shell.openExternal(url); }
@@ -71,6 +77,9 @@ const agentList = () => agentKit.catalogue(hub.store.data.settings).map(a => ({ 
 const toldAgents = () => { hub.store.save(); const l = agentList(); hub.emit('event', { type: 'agents', list: l }); return l; };
 const provider = p => { const x = hub.providers[p]; if (!x) throw new Error('Unknown AI: ' + p); return x; };
 
+// Files that would run something when opened are shown in their folder instead.
+const RUNS = WIN ? /\.(exe|bat|cmd|com|msi|ps1|vbs|js|jse|wsf|scr|lnk|reg|hta)$/i : /\.(app|command|tool|terminal|scpt|scptd|workflow|action|pkg|mpkg|dmg|inetloc|fileloc|jar|desktop|appimage|run|deb|rpm)$/i;
+const runs = f => { if (RUNS.test(f)) return true; if (WIN) return false; const s = fs.statSync(f); return s.isFile() && !!(s.mode & 0o111); };
 const place = owner => hub.chats.find(c => c.id === owner)?.cwd || hub.project(owner).cwd; // panes belong to a chat or a project
 
 const API = {
@@ -78,7 +87,7 @@ const API = {
   terms: o => hub.terminals.list(o), termOpen: (o, c, r) => hub.terminals.open(o, place(o), c, r), termReplay: id => hub.terminals.replay(id), termWrite: (id, d) => hub.terminals.write(id, d), termSize: (id, c, r) => hub.terminals.resize(id, c, r), termClose: id => hub.terminals.close(id),
   webState: o => hub.browser.state(o), webGo: (o, what, url) => { place(o); return hub.browser.go(o, what, url); }, webPlace: (o, b) => { const z = win.webContents.getZoomFactor(); hub.browser.place(o, b && { x: b.x * z, y: b.y * z, width: b.width * z, height: b.height * z }); }, webPicture: o => hub.browser.picture(o), webFile: (o, rel) => hub.browser.openFile(o, files.inside(place(o), rel)),
   dir: (o, rel) => files.dir(place(o), rel), readFile: (o, rel) => files.read(place(o), rel), findFile: (o, q) => files.find(place(o), q), changes: o => files.changes(place(o)), undoChange: (o, rel, state, hunk) => files.undo(place(o), rel, state, hunk, f => shell.trashItem(f)),
-  openFile: async (o, rel) => { const f = files.inside(place(o), rel); if (/\.(exe|bat|cmd|com|msi|ps1|vbs|js|jse|wsf|scr|lnk|reg|hta)$/i.test(f)) shell.showItemInFolder(f); else { const e = await shell.openPath(f); if (e) throw new Error(e); } }, showFile: (o, rel) => shell.showItemInFolder(files.inside(place(o), rel)),
+  openFile: async (o, rel) => { const f = files.inside(place(o), rel); if (runs(f)) shell.showItemInFolder(f); else { const e = await shell.openPath(f); if (e) throw new Error(e); } }, showFile: (o, rel) => shell.showItemInFolder(files.inside(place(o), rel)),
   agents: () => agentList(),
   setAgent: (id, on) => { const s = hub.store.data.settings.agents; s.on = s.on.filter(x => x !== id); if (on) { if (!agentList().some(a => a.id === id)) throw new Error('Unknown agent.'); s.on.push(id); } return toldAgents(); },
   addAgent: (name, command) => {
@@ -107,7 +116,7 @@ const API = {
     return hub.view(c);
   },
   copyCommands: async cwd => { const root = await copies.root(cwd).catch(() => { throw new Error('This folder is not a git project.'); }); return { root, ...commandsFor(root) }; },
-  setCopyCommands: (root, o) => { const s = hub.store.data.settings; s.copies = { ...s.copies, [root.toLowerCase()]: { setup: o.setup || '', cleanup: o.cleanup || '' } }; hub.store.save(); },
+  setCopyCommands: (root, o) => { const s = hub.store.data.settings; s.copies = { ...s.copies, [fold(root)]: { setup: o.setup || '', cleanup: o.cleanup || '' } }; hub.store.save(); },
   copyState: id => { const c = hub.chat(id); if (!c.copyOf) throw new Error('This chat has no separate copy.'); return copies.state(c, path.join(DATA, 'worktrees')); },
   // Takes the copy and its branch away; every chat that worked in it goes on in the original folder.
   removeCopy: async (id, seen) => {

@@ -20,12 +20,12 @@ const RESERVED = ['claude', 'gpt', 'any'];
 
 // Splits a command line the way a shell would: spaces separate, quotes group.
 function split(line) { const out = []; String(line).replace(/"([^"]*)"|'([^']*)'|(\S+)/g, (_, a, b, c) => { out.push(a ?? b ?? c); return ''; }); return out; }
-// The program's full path, or null when it is not installed. Windows finds .exe, .cmd and .bat on the PATH.
+// The program's full path, or null when it is not installed. Windows finds .exe, .cmd and .bat on the PATH; elsewhere a program is a file that may be run.
 function locate(cmd) {
   if (!cmd) return null; if (path.isAbsolute(cmd)) return fs.existsSync(cmd) ? cmd : null;
   // Looked up in the PATH here rather than with where.exe: eleven programs to start would hold up the window.
-  const dirs = (process.env.PATH || process.env.Path || '').split(path.delimiter).filter(Boolean); const exts = /\.\w+$/.test(cmd) ? [''] : ['.exe', '.cmd', '.bat', ''];
-  for (const ext of exts) for (const d of dirs) { const f = path.join(d.replace(/^"|"$/g, ''), cmd + ext); try { if (fs.statSync(f).isFile()) return f; } catch { /* not here */ } }
+  const dirs = (process.env.PATH || process.env.Path || '').split(path.delimiter).filter(Boolean); const win = process.platform === 'win32'; const exts = !win || /\.\w+$/.test(cmd) ? [''] : ['.exe', '.cmd', '.bat', ''];
+  for (const ext of exts) for (const d of dirs) { const f = path.join(d.replace(/^"|"$/g, ''), cmd + ext); try { if (fs.statSync(f).isFile()) { if (!win) fs.accessSync(f, fs.constants.X_OK); return f; } } catch { /* not here */ } }
   return null;
 }
 // The agents the user can choose from: the known ones plus their own, each with where it was found.

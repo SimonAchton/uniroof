@@ -1,7 +1,7 @@
 'use strict';
 // Separate copies of a git folder (worktrees), one per chat: what would be lost by removing one, and removing it.
 // Setup and cleanup commands come from the app's own settings only, never from a file in the project: a project you opened must not be able to run something by itself.
-const fs = require('node:fs'); const path = require('node:path'); const { exec } = require('node:child_process'); const { git } = require('./panes/files.cjs');
+const fs = require('node:fs'); const path = require('node:path'); const { exec } = require('node:child_process'); const { git } = require('./panes/files.cjs'); const { WIN, inUse } = require('./platform.cjs');
 
 const real = p => { try { return fs.realpathSync.native(p); } catch { return path.resolve(p); } };
 const root = async cwd => real((await git(cwd, ['rev-parse', '--show-toplevel'])).trim());
@@ -22,12 +22,13 @@ function run(command, cwd, env) { // resolves to { ok, out }
   return new Promise(done => exec(command, { cwd, windowsHide: true, timeout: 15 * 60e3, maxBuffer: 20e6, env: { ...process.env, ...env } }, (e, out, err) => done({ ok: !e, out: (String(out) + String(err)).trim().slice(-1500) || e?.message || '' })));
 }
 // Windows keeps a folder in place while any program works in it, and git would empty the folder before noticing. Renaming it there and back shows that it is free.
+// macOS and Linux would pull the folder away from under the program, so there we ask which folders are in use.
 async function free(dir, ms = 10000) {
   const t = Date.now(); const aside = dir + '-removing';
   for (;;) {
-    try { await fs.promises.rename(dir, aside); break; } catch { if (Date.now() - t > ms) throw new Error('A program is still working in the copy, so nothing was removed. If other GPT chats are busy, wait for them to finish, close anything you opened from that folder, and try again.'); await new Promise(r => setTimeout(r, 300)); }
+    try { if (WIN) await fs.promises.rename(dir, aside); else if (await inUse(dir)) throw new Error('in use'); break; } catch { if (Date.now() - t > ms) throw new Error('A program is still working in the copy, so nothing was removed. If other GPT chats are busy, wait for them to finish, close anything you opened from that folder, and try again.'); await new Promise(r => setTimeout(r, 300)); }
   }
-  await fs.promises.rename(aside, dir);
+  if (WIN) await fs.promises.rename(aside, dir);
 }
 // seen: the state the user agreed to. Anything that turned up since then stops the removal.
 async function remove(c, base, seen, cleanup) {

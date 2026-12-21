@@ -2,7 +2,8 @@
 // Claude chats: runs Anthropic's own Claude Code program (bundled with the Agent SDK) with the user's own sign-in.
 const fs = require('node:fs'); const path = require('node:path'); const os = require('node:os'); const { spawn } = require('node:child_process');
 const { cleanEnv, attached } = require('./env.cjs'); const { peerTools, instructions, OURS, SENDS, describe: ours } = require('./peer-tools.cjs'); const usage = require('./usage.cjs');
-const EXE = path.join(__dirname, '..', 'node_modules', '@anthropic-ai', 'claude-agent-sdk-win32-x64', 'claude.exe');
+const { WIN, fold } = require('./platform.cjs');
+const EXE = path.join(__dirname, '..', 'node_modules', '@anthropic-ai', `claude-agent-sdk-${process.platform}-${process.arch}`, WIN ? 'claude.exe' : 'claude');
 const IDLE_MS = 15 * 60e3;
 const MODES = { plan: 'plan', ask: 'default', edit: 'acceptEdits', auto: 'auto', full: 'bypassPermissions' };
 const IMAGES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' };
@@ -39,7 +40,7 @@ class Claude {
   env() { this.account.prepare?.(); return { ...cleanEnv(), ...(this.account.dir ? { CLAUDE_CONFIG_DIR: this.account.dir } : {}) }; }
   // Tool servers the user added to Claude Code are kept in main's own state file, which other accounts do not read.
   servers(cwd) {
-    if (!this.account.dir) return {}; const same = p => path.resolve(p).toLowerCase();
+    if (!this.account.dir) return {}; const same = p => fold(path.resolve(p));
     try { const s = JSON.parse(fs.readFileSync(path.join(os.homedir(), '.claude.json'), 'utf8')); return { ...s.mcpServers, ...Object.entries(s.projects || {}).find(([k]) => same(k) === same(cwd))?.[1].mcpServers }; } catch { return {}; }
   }
   async open(chat, want) {

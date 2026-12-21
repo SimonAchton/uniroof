@@ -47,7 +47,7 @@ function folderButton(c) {
 }
 
 // --- the window ---------------------------------------------------------------------------------------------------
-function windowState({ max, flush }) {
-  document.body.classList.toggle('flush', flush); const b = (name, title, what) => iconBtn(name, title, () => call('window', what), { tabIndex: -1 });
+function windowState({ max, flush, full }) {
+  document.body.classList.toggle('flush', flush); document.body.classList.toggle('full', full); if (api.mac) return; const b = (name, title, what) => iconBtn(name, title, () => call('window', what), { tabIndex: -1 });
   $('winBtns').replaceChildren(b('minus', 'Minimize', 'min'), b(max ? 'copy' : 'square', max ? 'Restore' : 'Maximize', 'max'), b('x', 'Close', 'close'));
 }

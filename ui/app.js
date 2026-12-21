@@ -22,7 +22,9 @@ const stateOf = c => c.waiting ? 'need' : c.busy ? 'work' : c.unread && c.id !==
 const dot = c => { const s = stateOf(c); return el(`i.dot${s ? '.' + s : ''}`, s ? { role: 'img', 'aria-label': STATES[s] } : { 'aria-hidden': 'true' }); };
 const iconBtn = (name, title, onclick, extra) => el('button.ico', { title, 'aria-label': title, onclick, ...extra }, icon(name));
 const chev = () => { const i = icon('chevron-right'); i.classList.add('chev'); return i; };
-const fileUrl = p => 'file:///' + encodeURI(p.replace(/\\/g, '/')).replace(/#/g, '%23').replace(/\?/g, '%3F');
+// Shortcuts use Cmd on a Mac and Ctrl elsewhere. They are written as "Ctrl+N" in the code and shown the way the system writes them.
+const held = e => api.mac ? e.metaKey && !e.ctrlKey : e.ctrlKey; const combo = s => api.mac ? s.replace('Ctrl+Shift+', '⇧⌘').replace('Ctrl+', '⌘') : s; const BIN = api.win ? 'Recycle Bin' : 'Trash';
+const fileUrl = p => 'file:///' + encodeURI((api.win ? p.replace(/\\/g, '/') : p).replace(/^\//, '')).replace(/#/g, '%23').replace(/\?/g, '%3F');
 
 // --- markdown ---------------------------------------------------------------------------------------------------
 marked.use({ gfm: true, breaks: true });
@@ -337,7 +339,7 @@ async function open(id) {
   if (S.chats.get(id)?.linked && await api.call('sync', id).catch(() => false) && S.cur === id) { S.items = await call('items', id); drawLog(); toEnd(); } // written to in the other app meanwhile
 }
 function show() { const from = S.shownKey; S.shownKey = S.cur || S.proj; drawList(); drawHead(); drawLog(); drawDock(); drawPanes(); toEnd(); if (from && from !== S.shownKey) enter($('scroll')); }
-// --- motion: short, eased, never in the way; none when Windows is set to reduce animations ---
+// --- motion: short, eased, never in the way; none when the system is set to reduce animations ---
 const calm = matchMedia('(prefers-reduced-motion: reduce)'); const GLIDE = 'cubic-bezier(.32, .72, 0, 1)';
 function enter(n) { if (!calm.matches) n.animate([{ opacity: 0, translate: '0 8px' }, { opacity: 1, translate: '0 0' }], { duration: 300, easing: GLIDE }); }
 // Rows that move slide to their new place, new rows fade in, and a dot that turns "needs you" or "finished" pops once.
@@ -382,6 +384,7 @@ function event(e) {
   else paneEvent(e);
 }
 addEventListener('DOMContentLoaded', async () => {
+  document.body.classList.toggle('mac', api.mac); for (const b of document.querySelectorAll('[title*="Ctrl+"]')) b.title = combo(b.title);
   api.onEvent(event); $('newChat').onclick = () => create(); $('newProject').onclick = newProject; $('search').oninput = drawList;
   $('tabChats').onclick = () => { S.tab = 'chats'; drawList(); }; $('tabEarlier').onclick = async () => { S.tab = 'earlier'; drawList(); S.earlier = await call('history'); drawList(); };
   $('scroll').addEventListener('scroll', () => { $('toEnd').hidden = atEnd(); }); $('toEnd').onclick = () => $('scroll').scrollTo({ top: $('scroll').scrollHeight, behavior: 'smooth' });
@@ -390,9 +393,9 @@ addEventListener('DOMContentLoaded', async () => {
   addEventListener('focus', () => { if (chat()?.unread) call('update', S.cur, { unread: false }); }); addEventListener('dragover', e => e.preventDefault()); addEventListener('drop', e => e.preventDefault());
   addEventListener('keydown', e => {
     const k = e.key.toLowerCase(); const inTerm = $('term').contains(e.target); const does = run => { e.preventDefault(); run(); };
-    if (e.ctrlKey && k === 'j') return does(() => toggleTerm()); if (e.ctrlKey && e.shiftKey && k === 'b') return does(toggleSide); if (inTerm) return;
+    if (held(e) && k === 'j') return does(() => toggleTerm()); if (held(e) && e.shiftKey && k === 'b') return does(toggleSide); if (inTerm) return;
     if (e.key === 'Escape') { if (!$('menu').hidden) closeMenu(); else if (popKind) closePopover(); else if (chat()?.busy && !document.querySelector('dialog[open]')) call('stop', S.cur); }
-    else if (e.ctrlKey && k === 'b') does(toggleBar); else if (e.ctrlKey && k === 'k') does(() => { document.body.classList.contains('noside') && toggleBar(); $('search').focus(); $('search').select(); }); else if (e.ctrlKey && k === 'n') does(() => create(S.proj || chat()?.projectId || null));
+    else if (held(e) && k === 'b') does(toggleBar); else if (held(e) && k === 'k') does(() => { document.body.classList.contains('noside') && toggleBar(); $('search').focus(); $('search').select(); }); else if (held(e) && k === 'n') does(() => create(S.proj || chat()?.projectId || null));
   });
   const i = await call('init'); S.settings = i.settings; S.home = i.home; S.groups = i.groups; windowState(i.window); for (const c of i.chats) S.chats.set(c.id, c); for (const p of i.projects) S.projects.set(p.id, p); learnAgents(i.agents || []); startPanes(i.settings); drawAgents(); drawUsage();
   const l = i.settings.last || {}; if (S.chats.has(l.chat)) open(l.chat); else if (S.projects.has(l.project)) openProject(l.project); else show(); refresh('claude'); refresh('gpt');
