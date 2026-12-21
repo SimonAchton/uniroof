@@ -46,7 +46,7 @@ const glassSvg=(n,{t,s,g})=>{ const light=t==='light'; const k=n<=32; const id='
   ${glass[g].replace('/>',` fill="url(#${id}sheen)"/>`)}</g>
   ${glass[g].replace('/>',` fill="none" stroke="url(#${id}rim)" stroke-width="${k?5:2}"/>`)}</g>
   ${light?`<rect x="8.5" y="8.5" width="239" height="239" rx="55.5" fill="none" stroke="#000" stroke-opacity=".08"/>`:''}</svg>`; };
-const svg=n=>glassSvg(n,{t:'dark',s:'p1',g:'g4'}); // P1, picked by the owner 21 Dec 2026
+const svg=n=>glassSvg(n,{t:'dark',s:'p1',g:'g4'}); // the chosen design
 app.disableHardwareAcceleration(); app.setPath('userData',path.join(ROOT,'dist','icon-tmp'));
 app.whenReady().then(async()=>{ const sizes=[16,24,32,48,64,128,256]; const w=new BrowserWindow({width:300,height:300,show:false,frame:false,transparent:true,webPreferences:{offscreen:true}}); const png=[];
   await w.loadURL('data:text/html,<canvas id=c></canvas>');
