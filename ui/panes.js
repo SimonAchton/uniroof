@@ -85,7 +85,7 @@ function placeWeb() { const w = $('web'); if (!w) return; const s = showing(); w
 let moving = 0; function follow() { placeWeb(); if (performance.now() < moving) requestAnimationFrame(follow); } // while the pane slides
 async function covering() { // menus and dialogs cannot be drawn over the page, so a picture of it stands in while they overlap
   const w = $('web'); if (!w) { covered = false; return; } const r = w.getBoundingClientRect(); const hits = n => { if (n.hidden) return false; const b = n.getBoundingClientRect(); return b.right > r.left && b.left < r.right && b.bottom > r.top && b.top < r.bottom; };
-  const want = !!document.querySelector('dialog[open]') || hits($('menu')) || hits($('popover')); if (want === covered) return; covered = want;
+  const want = !!document.querySelector('dialog[open]') || hits($('menu')) || hits($('popover')) || hits($('pick')); if (want === covered) return; covered = want;
   if (want && P.web?.url) { const pic = await api.call('webPicture', owner()).catch(() => null); if (covered && pic) w.style.backgroundImage = `url(${pic})`; } placeWeb(); if (!want) setTimeout(() => { if (!covered) w.style.backgroundImage = ''; }, 200);
 }
 

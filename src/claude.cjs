@@ -4,7 +4,7 @@ const fs = require('node:fs'); const path = require('node:path'); const os = req
 const { cleanEnv, attached } = require('./env.cjs'); const { peerTools, instructions, OURS, SENDS, describe: ours } = require('./peer-tools.cjs'); const usage = require('./usage.cjs');
 const EXE = path.join(__dirname, '..', 'node_modules', '@anthropic-ai', 'claude-agent-sdk-win32-x64', 'claude.exe');
 const IDLE_MS = 15 * 60e3;
-const MODES = { plan: 'plan', ask: 'default', edit: 'acceptEdits', full: 'bypassPermissions' };
+const MODES = { plan: 'plan', ask: 'default', edit: 'acceptEdits', auto: 'auto', full: 'bypassPermissions' };
 const IMAGES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' };
 const coded = (msg, code) => Object.assign(new Error(msg), { code });
 const flat = c => typeof c === 'string' ? c : Array.isArray(c) ? c.map(b => b.type === 'text' ? b.text : b.type === 'image' ? '[image]' : '').join('\n') : '';
@@ -50,7 +50,7 @@ class Claude {
       tools: peerTools(this.hub, chat.id).map(t => tool(t.name, t.description, t.schema, t.run, { annotations: { readOnlyHint: t.readOnly } })) });
     fs.mkdirSync(chat.cwd, { recursive: true }); run.model = want.model || null; run.effort = want.effort || null;
     run.q = query({ prompt: feed(), options: {
-      cwd: chat.cwd, pathToClaudeCodeExecutable: EXE, env: { ...this.env(), CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1' },
+      cwd: chat.cwd, additionalDirectories: this.hub.dirs?.(chat) || [], pathToClaudeCodeExecutable: EXE, env: { ...this.env(), CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1' },
       ...(want.model ? { model: want.model } : {}), ...(want.effort ? { effort: want.effort } : {}), agents: HELPERS,
       hooks: { PreToolUse: [{ matcher: 'Agent', hooks: [i => this.helper(chat, i)], timeout: 20 }] },
       ...(chat.session ? { resume: chat.session } : chat.forkFrom ? { resume: chat.forkFrom, forkSession: true } : {}),

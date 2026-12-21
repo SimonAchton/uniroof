@@ -18,7 +18,7 @@ class Browser {
   page(owner) {
     let p = this.pages.get(owner); if (p) { p.used = Date.now(); return p; }
     const view = new WebContentsView({ webPreferences: { partition: 'persist:browser', sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } });
-    p = { owner, view, logs: [], used: Date.now(), error: '' }; this.pages.set(owner, p); const wc = view.webContents; view.setBounds({ x: -4000, y: 0, width: 1280, height: 800 }); view.setBorderRadius(0); this.win().contentView.addChildView(view);
+    p = { owner, view, logs: [], used: Date.now(), error: '' }; this.pages.set(owner, p); const wc = view.webContents; view.setBounds({ x: -4000, y: 0, width: 1280, height: 800 }); view.setBorderRadius(10); this.win().contentView.addChildView(view);
     if (!this.guarded) { this.guarded = true; wc.session.setPermissionRequestHandler((_, perm, cb) => cb(['clipboard-sanitized-write', 'fullscreen'].includes(perm))); }
     const tell = () => this.tell(p); for (const e of ['did-start-loading', 'did-stop-loading', 'did-navigate', 'did-navigate-in-page', 'page-title-updated']) wc.on(e, tell);
     wc.on('did-start-navigation', e => { if (e.isMainFrame && !e.isSameDocument) { p.error = ''; p.logs = []; } });

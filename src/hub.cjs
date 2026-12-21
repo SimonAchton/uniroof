@@ -1,18 +1,27 @@
 'use strict';
 // Owns every chat and project: metadata, transcripts, one turn at a time per chat, choosing the AI for each turn,
 // and delivery of messages between chats.
-const crypto = require('node:crypto'); const { EventEmitter } = require('node:events');
+const crypto = require('node:crypto'); const { EventEmitter } = require('node:events'); const path = require('node:path');
 const uid = () => crypto.randomUUID();
 const MAX_DEPTH = 16;       // longest back-and-forth between chats without the user writing anything
 const MAX_PEER = 60;        // total chat-to-chat messages since the user last wrote
 const MAX_HELPERS = 5;      // helpers one chat may have working at once
 const NAMES = { claude: 'Claude', gpt: 'GPT' };
 const oneLine = (t, n) => { t = (t || '').replace(/\s+/g, ' ').trim(); return t.length > n ? t.slice(0, n - 1).trimEnd() + '…' : t; };
+const folders = l => (Array.isArray(l) ? l : []).filter(d => typeof d === 'string' && path.isAbsolute(d));
 
 class Hub extends EventEmitter {
   constructor(store) { super(); this.store = store; store.data.projects ||= []; this.providers = {}; this.router = null; this.live = new Map(); this.peerCount = 0; }
   get chats() { return this.store.data.chats; }
   get projects() { return this.store.data.projects; }
+  get groups() { return this.store.data.groups ||= []; } // headings the user makes in the chat list
+  // Folders a chat may use besides its own: those of its project and those added to the chat.
+  dirs(c) { const p = c.projectId && this.projects.find(x => x.id === c.projectId); const own = path.resolve(c.cwd || '.').toLowerCase(); return [...new Map([...(p?.dirs || []), ...(c.dirs || [])].map(d => [path.resolve(d).toLowerCase(), d])).entries()].filter(([k]) => k !== own).map(([, d]) => d); }
+  redir(c) { if (c.provider) this.providers[c.provider].configure?.(c, !this.state(c.id).busy); }
+  setGroups() { this.store.save(); this.emit('event', { type: 'groups', list: this.groups }); }
+  createGroup(name) { const g = { id: uid().slice(0, 8), name: oneLine(name, 60) || 'New group' }; this.groups.push(g); this.setGroups(); return g; }
+  updateGroup(id, patch) { const g = this.groups.find(x => x.id === id); if (!g) throw new Error('That group no longer exists.'); for (const k of ['name', 'collapsed']) if (k in patch) g[k] = patch[k]; this.setGroups(); }
+  removeGroup(id) { this.store.data.groups = this.groups.filter(g => g.id !== id); for (const c of this.chats) if (c.groupId === id) { c.groupId = null; this.changed(c); } this.setGroups(); } // the chats stay
   chat(id) { const c = this.chats.find(c => c.id === id); if (!c) throw new Error('That chat no longer exists.'); return c; }
   project(id) { const p = this.projects.find(p => p.id === id); if (!p) throw new Error('That project no longer exists.'); return p; }
   members(pid) { return this.chats.filter(c => c.projectId === pid && !c.archived); }
@@ -27,7 +36,7 @@ class Hub extends EventEmitter {
   // ai: null = whichever suits. model: null = chosen for every message. provider: the AI it is running on now.
   create(o) {
     const c = { id: uid().slice(0, 8), provider: o.provider || null, ai: o.ai || null, title: o.title || 'New chat', autoTitle: !o.title, model: o.model || null, effort: o.effort || null,
-      mode: o.mode || 'ask', cwd: o.cwd, projectId: o.projectId || null, role: o.role || null, parent: o.parent || null, linked: !!o.linked,
+      mode: o.mode || 'ask', cwd: o.cwd, projectId: o.projectId || null, groupId: o.groupId || null, dirs: o.dirs || [], role: o.role || null, parent: o.parent || null, linked: !!o.linked,
       createdAt: Date.now(), updatedAt: Date.now(), session: o.session || null, forkFrom: o.forkFrom || null };
     this.chats.push(c); for (const i of o.items || []) this.put(c.id, i);
     this.changed(c); return c;
@@ -35,11 +44,14 @@ class Hub extends EventEmitter {
   update(id, patch) {
     const c = this.chat(id);
     if ('cwd' in patch && (c.session || c.forkFrom)) throw new Error('The folder is fixed once a chat has started.');
-    if ('projectId' in patch && patch.projectId) this.project(patch.projectId);
-    for (const k of ['title', 'ai', 'model', 'effort', 'mode', 'cwd', 'projectId', 'pinned', 'archived', 'unread']) if (k in patch) c[k] = patch[k];
+    if ('projectId' in patch && patch.projectId) { this.project(patch.projectId); patch = { ...patch, groupId: null }; }
+    if (patch.groupId) { if (!this.groups.some(g => g.id === patch.groupId)) throw new Error('That group no longer exists.'); patch = { ...patch, projectId: null }; }
+    if ('dirs' in patch) patch = { ...patch, dirs: folders(patch.dirs) };
+    const had = this.dirs(c).join('|');
+    for (const k of ['title', 'ai', 'model', 'effort', 'mode', 'cwd', 'projectId', 'groupId', 'dirs', 'pinned', 'archived', 'unread']) if (k in patch) c[k] = patch[k];
     if ('title' in patch) c.autoTitle = false;
     if ('projectId' in patch) for (const h of this.chats) if (h.parent === id) h.projectId = c.projectId;
-    if ('mode' in patch && c.provider) this.providers[c.provider].configure?.(c);
+    if ('mode' in patch && c.provider) this.providers[c.provider].configure?.(c); if (had !== this.dirs(c).join('|')) this.redir(c);
     this.changed(c); return this.view(c);
   }
   async remove(id) {
@@ -52,9 +64,9 @@ class Hub extends EventEmitter {
   // --- projects ---------------------------------------------------------------------------------------------
   saveProject(p) { this.store.save(); this.emit('event', { type: 'project', project: p }); return p; }
   createProject(o) { const p = { id: uid().slice(0, 8), name: o.name, cwd: o.cwd, createdAt: Date.now() }; this.projects.push(p); return this.saveProject(p); }
-  updateProject(id, patch) { const p = this.project(id); for (const k of ['name', 'cwd', 'collapsed', 'accounts', 'brief']) if (k in patch) p[k] = patch[k]; return this.saveProject(p); }
+  updateProject(id, patch) { const p = this.project(id); if ('dirs' in patch) patch = { ...patch, dirs: folders(patch.dirs) }; for (const k of ['name', 'cwd', 'collapsed', 'accounts', 'brief', 'dirs', 'pinned']) if (k in patch) p[k] = patch[k]; if ('dirs' in patch) for (const c of this.chats) if (c.projectId === id) this.redir(c); return this.saveProject(p); }
   removeProject(id) { // the chats stay, as ordinary chats
-    this.project(id); for (const c of this.chats) if (c.projectId === id) { c.projectId = null; if (c.role) this.setRole(c, null); this.changed(c); }
+    this.project(id); for (const c of this.chats) if (c.projectId === id) { c.projectId = null; if (c.role) this.setRole(c, null); else this.redir(c); this.changed(c); }
     this.store.data.projects = this.projects.filter(p => p.id !== id); this.store.save(); this.emit('closed', id); this.emit('event', { type: 'project-removed', id });
   }
   setRole(c, role) { c.role = role; if (c.provider) this.providers[c.provider].configure?.(c, true); } // the instructions change with it
@@ -112,7 +124,7 @@ class Hub extends EventEmitter {
   }
   branch(id, itemId) { // a new chat with everything up to and including this message
     const c = this.chat(id); const l = this.items(id); const n = l.findIndex(i => i.id === itemId); if (n < 0) throw new Error('That message no longer exists.');
-    const items = l.slice(0, n + 1).filter(i => i.kind !== 'ask').map(i => ({ ...i, id: uid(), live: false, queued: false, old: true })); const b = this.create({ ai: c.ai, model: c.model, effort: c.effort, mode: c.mode, title: oneLine(c.title, 52) + ' (branch)', cwd: c.cwd, projectId: c.projectId, items: [...items, { kind: 'note', old: true, text: `Branched from "${c.title}". Files are shared with it and were not changed back.` }] });
+    const items = l.slice(0, n + 1).filter(i => i.kind !== 'ask').map(i => ({ ...i, id: uid(), live: false, queued: false, old: true })); const b = this.create({ ai: c.ai, model: c.model, effort: c.effort, mode: c.mode, title: oneLine(c.title, 52) + ' (branch)', cwd: c.cwd, groupId: c.groupId, dirs: c.dirs, projectId: c.projectId, items: [...items, { kind: 'note', old: true, text: `Branched from "${c.title}". Files are shared with it and were not changed back.` }] });
     b.carry = true; b.lastRoute = c.lastRoute; this.changed(b); return this.view(b);
   }
   again(id) { // the last request once more, one step stronger
@@ -121,7 +133,7 @@ class Hub extends EventEmitter {
   }
   enqueue(c, job) {
     const s = this.state(c.id); job.item.queued = s.busy;
-    if (c.autoTitle && job.item.kind === 'user') { const t = oneLine(job.item.text, 48); if (t) c.title = t; }
+    if (c.autoTitle && job.item.kind === 'user') { const own = job.item.text.replace(/^(From .+:\n)?(>.*(\n|$))+/gm, ''); const t = oneLine(own.trim() || job.item.text, 48); if (t) c.title = t; } // named after the question, not after what it quotes
     this.put(c.id, job.item); s.queue.push(job); c.archived = false; this.changed(c, true); this.next(c);
   }
   before(c, item) { // a few lines of context for the model that labels the request
@@ -253,13 +265,13 @@ class Hub extends EventEmitter {
   startHelper(from, title, task, ai) {
     const src = this.chat(from); if (src.parent) throw new Error('Helpers cannot start more helpers. Do the task yourself.');
     if (this.chats.filter(c => c.parent === from && this.state(c.id).busy).length >= MAX_HELPERS) throw new Error(`You already have ${MAX_HELPERS} helpers working. End your turn and continue when one reports back.`);
-    const c = this.create({ title: oneLine(title, 60), parent: from, projectId: src.projectId, cwd: src.cwd, mode: src.mode, ai: ai === 'any' ? null : ai });
+    const c = this.create({ title: oneLine(title, 60), parent: from, projectId: src.projectId, cwd: src.cwd, dirs: src.dirs, mode: src.mode, ai: ai === 'any' ? null : ai });
     try { return this.deliver(src, c, task, true, true).replace('Delivered to', 'Started helper'); } catch (e) { this.remove(c.id); throw e; }
   }
   // Project manager only: a lasting chat in the project.
   startChat(from, title, message, ai) {
     const src = this.chat(from); if (src.role !== 'manager') throw new Error('Only the project manager can start chats.');
-    const c = this.create({ title: oneLine(title, 60), projectId: src.projectId, cwd: src.cwd, mode: src.mode, ai: ai === 'any' ? null : ai });
+    const c = this.create({ title: oneLine(title, 60), projectId: src.projectId, cwd: src.cwd, dirs: src.dirs, mode: src.mode, ai: ai === 'any' ? null : ai });
     try { return this.deliver(src, c, message, true).replace('Delivered to', 'Started chat'); } catch (e) { this.remove(c.id); throw e; }
   }
   reply(c, job, text) {

@@ -6,6 +6,9 @@ A Windows desktop app that puts Claude, GPT and other coding agents in one windo
 - Each message goes to the model that fits it best, or costs least: quick questions to small models, hard work to the strongest ones. See [docs/MODEL_ROUTING.md](docs/MODEL_ROUTING.md).
 - Projects: a group view of several chats, with an optional project manager chat that hands out the work.
 - You can bring in chats you already have in Claude Code and Codex.
+- Select text in a chat or file to quote it, comment on it, or ask about it in a new chat or a branch.
+- Pin chats and projects, sort chats into groups, and drag them where they belong.
+- Five access modes: ask first, edit files, auto (a second AI check looks at risky steps), plan only, and bypass permissions. Give a chat or a whole project access to more folders.
 - Search inside every chat, including the ones in Claude Code and Codex, and branch a new chat from any reply.
 - Review changes piece by piece: keep one, undo another.
 - A project brief (plan, progress, to-dos, memory) that every chat in a project reads and updates.

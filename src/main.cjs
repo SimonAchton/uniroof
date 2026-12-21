@@ -6,6 +6,7 @@ const prefer = (now, was) => fs.existsSync(now) || !fs.existsSync(was) ? now : w
 const DATA = process.env.UNIROOF_DATA || prefer(path.join(os.homedir(), '.uniroof'), path.join(os.homedir(), '.switchboard'));
 app.setPath('userData', path.join(DATA, 'window')); app.setAppUserModelId('Uniroof');
 const { search, Index } = require('./search.cjs'); const brief = require('./brief.cjs'); const copies = require('./copies.cjs'); const { instructions } = require('./peer-tools.cjs'); const { Store } = require('./store.cjs'); const { Hub, NAMES, uid } = require('./hub.cjs'); const { Claude } = require('./claude.cjs'); const { Codex } = require('./codex.cjs'); const { PeerHttp } = require('./mcp-http.cjs'); const { Acp } = require('./acp.cjs'); const agentKit = require('./agents.cjs'); const { Accounts } = require('./accounts.cjs'); const { Router } = require('./router.cjs'); const { Terminals } = require('./panes/terminal.cjs'); const { Browser } = require('./panes/browser.cjs'); const files = require('./panes/files.cjs');
+const { shape, state, act } = require('./shape.cjs');
 
 let win, hub, peer;
 if (!app.requestSingleInstanceLock()) app.quit();
@@ -23,6 +24,7 @@ async function start() {
   const own = path.join(DATA, 'accounts'); hub.providers = { claude: new Accounts(hub, 'claude', own, a => new Claude(hub, DATA, a)), gpt: new Accounts(hub, 'gpt', own, a => new Codex(hub, peer, a)) };
   Accounts.tidy(own, hub.providers); hub.router = new Router(hub); for (const a of agentKit.catalogue(hub.store.data.settings)) addAgent(a);
   instructions.extra = c => { const p = c.projectId && hub.projects.find(x => x.id === c.projectId); return p?.brief && brief.state(p.cwd) ? brief.guide(p.name, path.join(p.cwd, brief.DIR), c.role === 'manager') : ''; };
+  const guide = instructions.extra; instructions.extra = c => { const l = hub.dirs(c); return guide(c) + (l.length ? `\n\nBesides the chat's own folder, the user gave this chat access to these folders:\n${l.map(d => '- ' + d).join('\n')}` : ''); };
   hub.terminals = new Terminals(hub); hub.browser = new Browser(hub, () => win); hub.on('closed', id => { hub.terminals.closeOwner(id); hub.browser.close(id); });
   nativeTheme.themeSource = hub.store.data.settings.theme || 'system';
   hub.on('event', e => { if (win && !win.isDestroyed()) win.webContents.send('event', e); });
@@ -30,9 +32,9 @@ async function start() {
   hub.on('turn-end', (c, r) => { if (!r.stopped) notify(c, r.error ? 'Something went wrong' : 'Finished'); });
   Menu.setApplicationMenu(Menu.buildFromTemplate([{ role: 'editMenu' }, { label: 'View', submenu: [{ role: 'reload' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { role: 'resetZoom' }, { role: 'togglefullscreen' }, { role: 'toggleDevTools' }] }]));
   const b = hub.store.data.settings.bounds || { width: 1280, height: 860 };
-  win = new BrowserWindow({ ...b, minWidth: 720, minHeight: 480, title: 'Uniroof', autoHideMenuBar: true, titleBarStyle: 'hidden', titleBarOverlay: overlay(), icon: path.join(__dirname, '..', 'ui', 'icon.ico'),
-    backgroundColor: overlay().color, webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false } });
-  nativeTheme.on('updated', () => { win.setTitleBarOverlay(overlay()); win.setBackgroundColor(overlay().color); });
+  win = new BrowserWindow({ ...b, minWidth: 720, minHeight: 480, title: 'Uniroof', autoHideMenuBar: true, show: false, transparent: true, frame: false, icon: path.join(__dirname, '..', 'ui', 'icon.ico'),
+    backgroundColor: '#00000000', webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false } });
+  shape(win, s => win.webContents.send('event', { type: 'window', ...s })); win.once('ready-to-show', () => win.show());
   const page = pathToFileURL(path.join(__dirname, '..', 'ui', 'index.html')).href;
   win.webContents.setWindowOpenHandler(({ url }) => { external(url); return { action: 'deny' }; });
   win.webContents.on('will-navigate', (e, url) => { if (url !== page) { e.preventDefault(); external(url); } });
@@ -53,7 +55,6 @@ app.on('will-quit', async e => {
   hub.providers.claude.closeAll(); peer.stop(); await Promise.race([Promise.all([kill, ...hub.browser.sessions().map(s => { s.flushStorageData(); return s.cookies.flushStore(); })]).catch(() => {}), new Promise(r => setTimeout(r, 3000))]);
   hub.store.flush(); process.kill(process.pid);
 });
-const overlay = () => ({ color: nativeTheme.shouldUseDarkColors ? '#1e1e1e' : '#ffffff', symbolColor: nativeTheme.shouldUseDarkColors ? '#ebebf0' : '#1d1d1f', height: 48 });
 
 function external(url) { if (/^https?:\/\//i.test(url)) shell.openExternal(url); }
 function notify(c, body) {
@@ -90,10 +91,14 @@ const API = {
     if (hub.chats.some(c => c.provider === id && hub.state(c.id).busy)) throw new Error('A chat is still working with this agent. Stop it first.');
     hub.providers[id]?.closeAll(); s.custom = s.custom.filter(c => c.id !== id); s.on = s.on.filter(x => x !== id); return toldAgents();
   },
-  init: () => ({ agents: agentList(), chats: hub.list(), projects: hub.projects, settings: hub.store.data.settings, home: folder() }),
+  init: () => ({ window: state(win), agents: agentList(), chats: hub.list(), projects: hub.projects, groups: hub.groups, settings: hub.store.data.settings, home: folder() }),
   setting: (k, v) => { hub.store.data.settings[k] = v; hub.store.save(); if (k === 'theme') nativeTheme.themeSource = v; },
   items: id => { hub.chat(id); return hub.items(id); },
-  create: o => hub.view(hub.create({ ...mode(), ai: o.ai, projectId: o.projectId, cwd: o.projectId ? hub.project(o.projectId).cwd : folder() })),
+  create: o => { // from: a chat this one starts out of, so it works in the same place
+    const f = o.from && hub.chat(o.from); const c = hub.create({ ...mode(), ai: o.ai, projectId: f ? f.projectId : o.projectId, cwd: f ? f.cwd : o.projectId ? hub.project(o.projectId).cwd : o.cwd || folder() });
+    if (f) { Object.assign(c, { groupId: f.groupId, dirs: f.dirs, copyOf: f.copyOf, branch: f.branch }); hub.changed(c); } return hub.view(c);
+  },
+  window: what => act(win, what), createGroup: name => hub.createGroup(name), updateGroup: (id, p) => hub.updateGroup(id, p), removeGroup: id => hub.removeGroup(id),
   separate: async id => {
     const c = hub.chat(id); if (c.session || c.busy || hub.items(id).length) throw new Error('Only a chat that has not started yet can move to its own copy.');
     const r = await files.separate(c.cwd, path.join(DATA, 'worktrees'), c.id); hub.terminals.closeOwner(id); c.copyOf = c.cwd; c.cwd = r.cwd; c.branch = r.branch; hub.changed(c);

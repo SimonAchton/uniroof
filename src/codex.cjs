@@ -11,7 +11,9 @@ const POLICY = {
   edit: { type: 'workspaceWrite', writableRoots: [], networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false },
   full: { type: 'dangerFullAccess' },
 };
-SANDBOX.plan = SANDBOX.ask; POLICY.plan = POLICY.ask;
+SANDBOX.plan = SANDBOX.ask; POLICY.plan = POLICY.ask; SANDBOX.auto = SANDBOX.edit; POLICY.auto = POLICY.edit;
+const policy = (mode, dirs) => POLICY[mode].type === 'workspaceWrite' ? { ...POLICY[mode], writableRoots: dirs } : POLICY[mode];
+const reviewer = mode => mode === 'auto' ? 'auto_review' : 'user'; // auto: a second model decides on risky steps instead of the user
 const approval = mode => mode === 'full' ? 'never' : 'on-request';
 
 function findCodex() {
@@ -169,7 +171,7 @@ class Codex {
     fs.mkdirSync(chat.cwd, { recursive: true });
     const sol = await this.family('sol').catch(() => null); const luna = await this.family('luna').catch(() => null); const astra = await this.family('astra').catch(() => null);
     const sizes = sol && luna && astra ? `\n- Model for each built-in helper agent: ${luna} at low effort for lookups, searches and simple edits; ${sol} at medium effort for ordinary work; ${astra} at high effort only for hard problems.` : '';
-    const base = { cwd: chat.cwd, approvalPolicy: approval(chat.mode), sandbox: SANDBOX[chat.mode], developerInstructions: instructions(chat) + sizes,
+    const base = { cwd: chat.cwd, approvalPolicy: approval(chat.mode), approvalsReviewer: reviewer(chat.mode), sandbox: SANDBOX[chat.mode], developerInstructions: instructions(chat) + sizes,
       config: { 'mcp_servers.uniroof': this.peer.config(chat.id), project_doc_fallback_filenames: ['CLAUDE.md'], project_doc_max_bytes: 65536, ...(sol ? { 'agents.default_subagent_model': sol, 'agents.default_subagent_reasoning_effort': 'medium' } : {}) }, ...(want.model ? { model: want.model } : {}) };
     const r = chat.session ? await this.call('thread/resume', { threadId: chat.session, excludeTurns: true, ...base })
       : chat.forkFrom ? await this.call('thread/fork', { threadId: chat.forkFrom, excludeTurns: true, ...base })
@@ -188,7 +190,7 @@ class Codex {
     await new Promise((resolve, reject) => {
       t.done = { resolve, reject };
       this.raw('turn/start', { threadId: chat.session, input: [{ type: 'text', text, text_elements: [] }, ...(skill ? [skill] : []), ...images], cwd: chat.cwd, summary: 'auto',
-        approvalPolicy: approval(chat.mode), sandboxPolicy: POLICY[chat.mode], ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(model ? { collaborationMode: { mode: chat.mode === 'plan' ? 'plan' : 'default', settings: { model, reasoning_effort: effort || null, developer_instructions: null } } } : {}) })
+        approvalPolicy: approval(chat.mode), approvalsReviewer: reviewer(chat.mode), sandboxPolicy: policy(chat.mode, this.hub.dirs?.(chat) || []), ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(model ? { collaborationMode: { mode: chat.mode === 'plan' ? 'plan' : 'default', settings: { model, reasoning_effort: effort || null, developer_instructions: null } } } : {}) })
         .catch(e => { t.done = null; reject(e); });
     });
   }

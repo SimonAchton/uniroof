@@ -7,8 +7,8 @@ const IMAGE = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg'
 const cap = (s, n = 20000) => s && s.length > n ? s.slice(0, n) + '\n… (shortened)' : s || '';
 const coded = (msg, code) => Object.assign(new Error(msg), { code });
 const STATUS = { pending: 'running', in_progress: 'running', completed: 'done', failed: 'failed' };
-// Uniroof's four modes, matched to the agent's own modes by name (Gemini: default, autoEdit, yolo, plan).
-const MODES = { plan: /plan/i, full: /yolo|bypass|full|dangerous|auto(?!.?edit)/i, edit: /edit|accept/i, ask: /default|ask|normal|manual/i };
+// Uniroof's modes, matched to the agent's own modes by name (Gemini: default, autoEdit, yolo, plan).
+const MODES = { plan: /plan/i, full: /yolo|bypass|full|dangerous|auto(?!.?(edit|review))/i, edit: /edit|accept/i, ask: /default|ask|normal|manual|^approve$/i, auto: /smart.?approv|auto.?review/i };
 const text = c => c?.type === 'text' ? c.text : c?.type === 'resource' ? c.resource?.text || '' : '';
 
 class Acp {
@@ -101,7 +101,7 @@ class Acp {
   }
   async setMode(t, mode) {
     const o = (t.config || []).find(x => x.category === 'mode'); const list = o ? (o.options || []).map(x => ({ id: x.value, name: x.name })) : t.modes?.availableModes || [];
-    const want = list.find(x => MODES[mode]?.test(x.id) || MODES[mode]?.test(x.name)); if (!want) return;
+    const fits = m => list.find(x => MODES[m]?.test(x.id) || MODES[m]?.test(x.name)); const want = fits(mode) || (mode === 'auto' ? fits('ask') : null); if (!want) return; // agents that call working unchecked "auto" are not taken at their word: without a checked mode it asks the user
     if (o) { if (o.currentValue !== want.id) { const r = await this.call('session/set_config_option', { sessionId: t.id, configId: o.id, value: want.id }); t.config = r?.configOptions || t.config; } }
     else if (t.modes.currentModeId !== want.id) { await this.call('session/set_mode', { sessionId: t.id, modeId: want.id }); t.modes.currentModeId = want.id; }
   }
@@ -129,7 +129,8 @@ class Acp {
   async turn(chat, job) {
     const t = await this.attach(chat, job); const want = job.run?.model || chat.model; t.turn++;
     if (want) await this.setModel(t, want).catch(() => {}); await this.setMode(t, chat.mode).catch(() => {});
-    let words = job.text; if (t.fresh) { words = `[Uniroof: how this chat works]\n${instructions(chat)}\n[End]\n\n${words}`; t.fresh = false; }
+    let words = job.text; if (t.fresh) { words = `[Uniroof: how this chat works]\n${instructions(chat)}\n[End]\n\n${words}`; t.fresh = false; t.dirs = null; }
+    const dirs = (this.hub.dirs?.(chat) || []).join('\n'); if (t.dirs === undefined || t.dirs === null) t.dirs = dirs; else if (t.dirs !== dirs) { t.dirs = dirs; words = `[Uniroof: the user changed which other folders this chat may use. Now: ${dirs ? dirs.replace(/\n/g, ', ') : 'none'}]\n\n${words}`; }
     const prompt = []; for (const f of job.files) { const type = IMAGE[path.extname(f.path).toLowerCase()]; if (type && this.caps.promptCapabilities?.image) prompt.push({ type: 'image', mimeType: type, data: fs.readFileSync(f.path).toString('base64') }); else words += attached(f.path); }
     prompt.unshift({ type: 'text', text: words });
     const r = await this.call('session/prompt', { sessionId: t.id, prompt }).finally(() => { this.endMessage(t); for (const [k, x] of t.tools) if (STATUS[x.status] === 'running' || !x.status) this.hub.put(t.chatId, { id: k, status: 'stopped', live: false }); t.tools.clear(); });

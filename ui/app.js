@@ -2,9 +2,9 @@
 // The window's core: shared helpers, the chat list, the conversation and the composer. projects.js, usage.js and panes.js build on it; everything starts at the bottom.
 const $ = id => document.getElementById(id);
 const NAMES = { claude: 'Claude', gpt: 'GPT' };
-const MODES = { ask: ['Ask first', 'Reads files freely. Asks before changing anything or running commands.'], edit: ['Edit files', 'Changes files in the chat folder without asking. Still asks before riskier steps.'], plan: ['Plan only', 'Looks around and proposes a plan. Changes nothing.'], full: ['Full access', 'Never asks. Can change anything on this computer.'] };
+const MODES = { ask: ['Ask first', 'Reads files freely. Asks before changing anything or running commands.'], edit: ['Edit files', 'Changes files in the chat\'s folders without asking. Still asks before riskier steps.'], auto: ['Auto', 'Works on its own. A second AI check looks at each risky step and stops it or asks you.'], plan: ['Plan only', 'Looks around and proposes a plan. Changes nothing.'], full: ['Bypass permissions', 'Never asks and nothing checks it. Can change anything on this computer.'] };
 const REVIEW = 'Review the uncommitted changes in this folder. Look for bugs, risks and leftovers, most serious first. Do not change any files.';
-const S = { chats: new Map(), projects: new Map(), cur: null, proj: null, targets: new Map(), finding: 0, items: [], shown: 150, settings: {}, home: '', tab: 'chats', earlier: null, preview: null, models: {}, status: {}, usage: {}, accounts: {}, looks: { claude: {}, gpt: {} }, adding: {}, drafts: new Map(), commands: new Map() };
+const S = { chats: new Map(), projects: new Map(), groups: [], cur: null, proj: null, targets: new Map(), finding: 0, items: [], shown: 150, settings: {}, home: '', tab: 'chats', earlier: null, preview: null, models: {}, status: {}, usage: {}, accounts: {}, looks: { claude: {}, gpt: {} }, adding: {}, drafts: new Map(), commands: new Map() };
 
 // el('div.card', { onclick }, child, 'text') -> element. Text is always inserted as text, never as HTML.
 const some = kids => kids.flat().filter(k => k !== null && k !== undefined && k !== false && k !== '');
@@ -44,23 +44,24 @@ function when(t) {
 }
 function drawList() {
   const q = $('search').value.trim().toLowerCase(); find(q); const hit = S.found?.q === q && S.found.where === S.tab ? S.found : null; const snip = new Map((hit?.chats || []).map(x => [x.id, x.snippet])); const box = $('list'); const top = box.scrollTop; const out = []; let head = '';
-  const section = t => { if (t !== head) { head = t; out.push(el('h2', {}, t)); } };
+  const section = t => { if (t !== head) { head = t; out.push(el('h2', S.tab === 'chats' && !['Projects', 'Groups'].includes(t) ? dropOn({ projectId: null, groupId: null, ...(t === 'Pinned' ? { pinned: true } : {}) }) : {}, t)); } };
   $('tabChats').ariaSelected = String(S.tab === 'chats'); $('tabEarlier').ariaSelected = String(S.tab === 'earlier');
   const more = (name, run) => el('button.more', { 'aria-label': `Options for ${name}`, onclick: run }, icon('ellipsis'));
-  const row = (c, child) => el(`div.row.${who(c)}${child ? '.child' : ''}${c.id === S.cur ? '.on' : ''}${c.unread && c.id !== S.cur ? '.unread' : ''}`, { 'data-k': c.id, 'data-s': stateOf(c), oncontextmenu: e => chatMenu(e, c) },
-    el('button.open', { onclick: () => open(c.id), title: [c.title, STATES[stateOf(c)], NAMES[c.provider]].filter(Boolean).join(' · ') }, dot(c), el('span.name', {}, c.title), c.archived ? el('span.tag', {}, 'Archived') : c.parent ? el('span.tag', {}, 'Helper') : null, snip.has(c.id) && !c.title.toLowerCase().includes(q) ? el('span.snip', {}, snip.get(c.id)) : null),
+  const row = (c, child) => el(`div.row.${who(c)}${child ? '.child' : ''}${c.id === S.cur ? '.on' : ''}${c.unread && c.id !== S.cur ? '.unread' : ''}`, { 'data-k': c.id, 'data-s': stateOf(c), oncontextmenu: e => chatMenu(e, c), ...dragRow(c, child) },
+    el('button.open', { onclick: () => open(c.id), title: [c.title, STATES[stateOf(c)], NAMES[c.provider]].filter(Boolean).join(' · ') }, dot(c), el('span.name', {}, c.title), c.pinned && child ? icon('pin') : null, c.archived ? el('span.tag', {}, 'Archived') : c.parent ? el('span.tag', {}, 'Helper') : null, snip.has(c.id) && !c.title.toLowerCase().includes(q) ? el('span.snip', {}, snip.get(c.id)) : null),
     more(c.title, e => chatMenu(e, c)));
   const shown = c => (!c.parent || c.busy || c.waiting || c.id === S.cur) && (q ? c.title.toLowerCase().includes(q) || snip.has(c.id) : !c.archived);
   if (S.tab === 'chats') {
-    for (const p of [...S.projects.values()].sort((a, b) => a.name.localeCompare(b.name))) {
-      const kids = everyone(p.id).filter(shown).sort((a, b) => (b.role === 'manager') - (a.role === 'manager') || b.updatedAt - a.updatedAt); if (q && !kids.length && !p.name.toLowerCase().includes(q)) continue;
+    for (const p of [...S.projects.values()].sort((a, b) => (b.pinned || 0) - (a.pinned || 0) || a.name.localeCompare(b.name))) {
+      const kids = everyone(p.id).filter(shown).sort((a, b) => (b.role === 'manager') - (a.role === 'manager') || (b.pinned || 0) - (a.pinned || 0) || b.updatedAt - a.updatedAt); if (q && !kids.length && !p.name.toLowerCase().includes(q)) continue;
       const shut = p.collapsed && !q; const need = everyone(p.id).some(c => c.waiting); section('Projects');
-      out.push(el(`div.row.proj${p.id === S.proj ? '.on' : ''}${kids.some(c => c.unread) ? '.unread' : ''}`, { 'data-k': 'p' + p.id, oncontextmenu: e => projectMenu(e, p) },
+      out.push(el(`div.row.proj${p.id === S.proj ? '.on' : ''}${kids.some(c => c.unread) ? '.unread' : ''}`, { 'data-k': 'p' + p.id, oncontextmenu: e => projectMenu(e, p), ...dropOn({ projectId: p.id }) },
         el('button.fold', { 'aria-expanded': String(!shut), 'aria-label': `Chats in ${p.name}`, onclick: () => call('updateProject', p.id, { collapsed: !p.collapsed }) }, icon('chevron-right')),
-        el('button.open', { onclick: () => openProject(p.id) }, el('span.name', {}, p.name), need && shut ? el('span.tag.need', {}, 'Needs you') : shut && kids.length ? el('span.tag', {}, String(kids.length)) : null),
+        el('button.open', { onclick: () => openProject(p.id) }, el('span.name', {}, p.name), p.pinned ? icon('pin') : null, need && shut ? el('span.tag.need', {}, 'Needs you') : shut && kids.length ? el('span.tag', {}, String(kids.length)) : null),
         more(p.name, e => projectMenu(e, p))), ...(shut ? [] : kids.map(c => row(c, true))));
     }
-    const all = [...S.chats.values()].filter(c => !S.projects.has(c.projectId) && shown(c)).sort((a, b) => (b.pinned || 0) - (a.pinned || 0) || b.updatedAt - a.updatedAt);
+    out.push(...groupRows({ q, row, shown, section, more }));
+    const all = [...S.chats.values()].filter(c => !S.projects.has(c.projectId) && !inGroup(c) && shown(c)).sort((a, b) => (b.pinned || 0) - (a.pinned || 0) || b.updatedAt - a.updatedAt);
     for (const c of all) { section(c.pinned ? 'Pinned' : when(c.updatedAt)); out.push(row(c)); }
     if (!out.length) out.push(el('p.empty', {}, !q ? 'Your chats will be listed here.' : q.length < 3 || hit ? 'No chat has that in it.' : 'Searching inside chats…'));
   } else if (!S.earlier) out.push(el('p.empty', {}, 'Looking for your Claude Code and Codex chats…'));
@@ -102,10 +103,10 @@ function menu(anchor, entries) {
 function hideMenu() { if ($('menu').hidden) return; $('menu').hidden = true; covering(); }
 function closeMenu() { if ($('menu').hidden) return; hideMenu(); if (menuFrom?.isConnected) menuFrom.focus(); }
 function chatMenu(e, c) {
-  e.preventDefault(); const at = e.currentTarget; const move = { name: c.projectId ? 'Move to another project' : 'Move to a project', run: () => menu(at, [c.projectId ? { name: 'No project', run: () => call('update', c.id, { projectId: null }) } : null, ...[...S.projects.values()].filter(p => p.id !== c.projectId).map(p => ({ name: p.name, run: () => call('update', c.id, { projectId: p.id }) }))]) };
+  e.preventDefault(); const at = e.currentTarget;
   menu(at, [
     { name: 'Rename', run: () => rename(c) }, { name: c.pinned ? 'Unpin' : 'Pin to top', run: () => call('update', c.id, { pinned: !c.pinned }) },
-    !c.parent && c.role !== 'manager' && (c.projectId || S.projects.size) ? move : null, { name: 'Open chat folder', run: () => call('openFolder', c.cwd) }, !c.session && !c.busy && !c.copyOf && !(c.id === S.cur && S.items.length) ? { name: 'Work in a separate copy', note: 'Own git branch and folder, so chats do not write over each other', run: () => call('separate', c.id) } : null, c.copyOf ? { name: 'Remove separate copy…', run: () => dropCopy(c) } : null, !c.copyOf && (c.session || c.busy) ? null : { name: 'Separate copy commands…', note: 'Run when a copy is made or removed', run: () => copyCommands(c.copyOf || c.cwd) }, { name: c.archived ? 'Move back to chats' : 'Archive', run: () => call('update', c.id, { archived: !c.archived }) },
+    !c.parent && c.role !== 'manager' ? { name: 'Move to…', note: placeOf(c), run: () => moveMenu(at, c) } : null, { name: 'Folders…', note: folderNote(c), run: () => folderMenu(at, c) }, !c.session && !c.busy && !c.copyOf && !(c.id === S.cur && S.items.length) ? { name: 'Work in a separate copy', note: 'Own git branch and folder, so chats do not write over each other', run: () => call('separate', c.id) } : null, c.copyOf ? { name: 'Remove separate copy…', run: () => dropCopy(c) } : null, !c.copyOf && (c.session || c.busy) ? null : { name: 'Separate copy commands…', note: 'Run when a copy is made or removed', run: () => copyCommands(c.copyOf || c.cwd) }, { name: c.archived ? 'Move back to chats' : 'Archive', run: () => call('update', c.id, { archived: !c.archived }) },
     { name: 'Delete…', bad: true, run: () => dialogBox(`Delete "${c.title}"?`, c.linked ? 'This removes it from Uniroof only. The original in the other app stays.' : 'This removes the chat from Uniroof for good.' + (c.copyOf ? ` Its separate copy of the folder and the branch ${c.branch} stay.` : ''), null, 'Delete', () => call('remove', c.id)) },
   ]);
 }
@@ -137,7 +138,7 @@ const lastFinal = () => S.items.filter(i => i.final).at(-1);
 const plainLine = t => t.replace(/```[\s\S]*?(```|$)/g, ' ').replace(/[*_`#>|]+/g, '').replace(/\s+/g, ' ').trim().slice(0, 160);
 function draw(item) {
   const c = S.preview || S.chats.get(item.chatId) || chat(); const inProject = !!S.proj;
-  if (item.kind === 'user') return el(`div.msg.user${item.queued ? '.queued' : ''}`, {}, item.files?.length ? el('div.files', {}, item.files.map(f => /\.(png|jpe?g|gif|webp)$/i.test(f.path) ? el('img', { src: fileUrl(f.path), alt: f.name }) : el('span.chip', {}, f.name))) : null, item.text, item.queued ? el('small', {}, 'Waiting for the current answer to finish') : item.cancelled ? el('small', {}, 'Not sent') : inProject && c ? el('small', {}, `To ${c.title}`) : null);
+  if (item.kind === 'user') return el(`div.msg.user${item.queued ? '.queued' : ''}`, {}, item.files?.length ? el('div.files', {}, item.files.map(f => /\.(png|jpe?g|gif|webp)$/i.test(f.path) ? el('img', { src: fileUrl(f.path), alt: f.name }) : el('span.chip', {}, f.name))) : null, userText(item.text), item.queued ? el('small', {}, 'Waiting for the current answer to finish') : item.cancelled ? el('small', {}, 'Not sent') : inProject && c ? el('small', {}, `To ${c.title}`) : null);
   if (item.kind === 'assistant') {
     const m = markdown(item.text || ''); const r = item.run; const mine = !inProject && !S.preview && chat(); const last = mine && !mine.busy && item.id === lastFinal()?.id;
     return el('div.reply', {}, inProject ? speaker(item) : null, m, item.live ? null : el(`div.acts${item.final ? '' : '.float'}`, {}, iconBtn('copy', 'Copy', e => copy(item.text, e.currentTarget)),
@@ -225,23 +226,23 @@ function drawHead() {
   const up = S.chats.get(c.parent); const p = S.projects.get(c.projectId);
   $('head').className = who(c); $('head').replaceChildren(...some([up || p ? [el('button.crumb', { onclick: () => up ? open(up.id) : openProject(p.id) }, up ? up.title : p.name), el('span.soft', {}, '/')] : null, el('i'), el('h1', { title: c.title, ondblclick: () => !S.preview && rename(c) }, c.title), el('span.where', { title: c.cwd }, '\u200e' + (c.cwd || '')), el('span.grow'), S.preview ? null : iconBtn('ellipsis', 'Chat options', e => chatMenu(e, c))]));
 }
-let bar, box, input, chips, strip;
+let bar, box, input, chips, quotes, strip;
 const bring = (h, link) => el(`button.btn${link ? '' : '.main'}`, { onclick: async e => { const b = [...e.target.parentNode.children]; for (const x of b) x.disabled = true; try { const n = await call('bringIn', h, link, null); S.chats.set(n.id, n); S.tab = 'chats'; S.earlier = null; await open(n.id); } catch { for (const x of b) x.disabled = false; } } }, link ? 'Link the original' : 'Import a copy');
 const key = () => S.cur || S.proj;
 function drawDock() {
-  const c = chat(); const d = $('dock'); strip = bar = input = null;
+  const c = chat(); const d = $('dock'); strip = bar = input = quotes = null;
   if (S.preview) { const h = S.preview; d.replaceChildren(el('div.card', {}, el('p', {}, `This chat lives in your ${h.provider === 'claude' ? 'Claude' : 'ChatGPT/Codex'} app. Import a copy to leave the original as it is, or link it so both apps continue the same conversation. Avoid running a linked chat in both at the same time.`), el('div.go', {}, bring(h, false), bring(h, true)))); return; }
   if (S.proj) return drawProjectDock();
   if (!c) { d.replaceChildren(); return; }
-  const draft = S.drafts.get(c.id) || { text: '', files: [] }; S.drafts.set(c.id, draft);
+  const draft = S.drafts.get(c.id) || { text: '', files: [], quotes: [] }; S.drafts.set(c.id, draft);
   composer(draft, who(c), 'Message'); drawBar(); drawStrip();
 }
 function composer(draft, style, label) {
-  let had = !!draft.text;
-  input = el('textarea', { rows: 1, value: draft.text, placeholder: label, 'aria-label': label, oninput: () => { draft.text = input.value; suggest(); if (had !== !!input.value) { had = !had; if (S.cur) drawBar(); } }, onkeydown: keys, onpaste: paste });
-  chips = el('div.files'); bar = el('div.bar'); strip = el('div');
-  box = el(`div.box.${style}`, { ondragover: e => { e.preventDefault(); box.classList.add('dropping'); }, ondragleave: () => box.classList.remove('dropping'), ondrop: e => { e.preventDefault(); box.classList.remove('dropping'); attach([...e.dataTransfer.files].map(f => ({ path: api.pathFor(f), name: f.name })).filter(f => f.path)); } }, chips, input, bar);
-  $('dock').replaceChildren(strip, box); drawChips(); input.focus();
+  let had = !!draft.text.trim();
+  input = el('textarea', { rows: 1, value: draft.text, placeholder: label, 'aria-label': label, oninput: () => { draft.text = input.value; suggest(); if (had !== !!input.value.trim()) { had = !had; if (S.cur) drawBar(); } }, onkeydown: keys, onpaste: paste });
+  quotes = el('div.quotes'); chips = el('div.files'); bar = el('div.bar'); strip = el('div');
+  box = el(`div.box.${style}`, { ondragover: e => { e.preventDefault(); box.classList.add('dropping'); }, ondragleave: () => box.classList.remove('dropping'), ondrop: e => { e.preventDefault(); box.classList.remove('dropping'); attach([...e.dataTransfer.files].map(f => ({ path: api.pathFor(f), name: f.name })).filter(f => f.path)); } }, quotes, chips, input, bar);
+  $('dock').replaceChildren(strip, box); drawChips(); drawQuotes(); input.focus();
 }
 // Above the composer: the current plan while a chat works, and the go-ahead once a plan-only chat has proposed one.
 function drawStrip() {
@@ -249,7 +250,7 @@ function drawStrip() {
   $('log').querySelectorAll(':scope > .todo[hidden]').forEach(n => { n.hidden = false; }); $('dock').querySelector(':scope > div > .offer')?.remove();
   if (plan) { const n = todoView(plan, 'Plan'); n.classList.add('todo'); n.open = !!was; strip.className = 'plan'; strip.replaceChildren(n); const t = nodes.get(plan.id); if (t) t.hidden = true; return; }
   strip.replaceChildren(); const last = lastFinal();
-  if (c && c.mode === 'plan' && !c.busy && last && last.id === S.items.filter(i => i.kind !== 'note').at(-1)?.id && !/\?\s*$/.test(last.text)) strip.append(el('div.offer', {}, el('button.btn.main', { onclick: async () => { const mode = S.settings.mode === 'edit' ? 'edit' : 'ask'; await call('update', c.id, { mode }); await call('send', c.id, 'Carry out the plan.', []); toEnd(); } }, 'Carry out the plan')));
+  if (c && c.mode === 'plan' && !c.busy && last && last.id === S.items.filter(i => i.kind !== 'note').at(-1)?.id && !/\?\s*$/.test(last.text)) strip.append(el('div.offer', {}, el('button.btn.main', { onclick: async () => { const mode = ['edit', 'auto'].includes(S.settings.mode) ? S.settings.mode : 'ask'; await call('update', c.id, { mode }); await call('send', c.id, 'Carry out the plan.', []); toEnd(); } }, 'Carry out the plan')));
 }
 function drawChips() { const f = S.drafts.get(key()).files; chips.hidden = !f.length; chips.replaceChildren(...f.map((x, n) => el('span.chip', {}, x.name, el('button', { 'aria-label': `Remove ${x.name}`, onclick: () => { f.splice(n, 1); drawChips(); } }, icon('x'))))); }
 function attach(files) { S.drafts.get(key()).files.push(...files); drawChips(); input.focus(); }
@@ -267,8 +268,8 @@ function drawBar() {
     el('button.pick-model', { title: ['Model', ...['claude', 'gpt'].filter(p => many(p) && (!c.ai || c.ai === p)).map(p => `${NAMES[p]} account: ${accName(p, accFor(p, c))}`)].join('\n'), onclick: pickModel }, name),
     efforts.length ? el('button', { title: 'How long it thinks', onclick: e => menu(e.currentTarget, [{ name: 'Default', on: !c.effort, run: () => set({ effort: null }) }, ...efforts.map(x => ({ name: x[0].toUpperCase() + x.slice(1), on: x === c.effort, run: () => set({ effort: x }) }))]) }, 'Thinking: ' + (c.effort || 'default')) : null,
     el(`button.pick-mode${c.mode === 'full' ? '.warn' : ''}`, { title: 'What it may do without asking', onclick: e => menu(e.currentTarget, Object.entries(MODES).map(([k, [n, note]]) => ({ name: n, note, on: k === c.mode, run: () => setMode(c, k) }))) }, MODES[c.mode][0]),
-    !c.session && !S.items.length && !c.forkFrom ? el('button', { title: c.cwd, onclick: async () => { const f = await call('pickFolder'); if (f) { await set({ cwd: f }); drawPanes(); } } }, 'Folder: ' + c.cwd.split(/[\\/]/).pop()) : null,
-    full, c.busy && !input.value.trim() ? el(`button.send.stop${full ? '' : '.end'}`, { onclick: () => call('stop', c.id), title: 'Stop (Esc)', 'aria-label': 'Stop' }) : sendBtn(!full)]));
+    folderButton(c),
+    full, c.busy && !input.value.trim() && !S.drafts.get(c.id)?.quotes?.length ? el(`button.send.stop${full ? '' : '.end'}`, { onclick: () => call('stop', c.id), title: 'Stop (Esc)', 'aria-label': 'Stop' }) : sendBtn(!full)]));
 }
 // The context window, as Claude shows it: a ring by the send button; hover for the figures, click for the parts and "Compact now".
 const tokens = n => n >= 1e6 ? +(n / 1e6).toFixed(n % 1e6 ? 1 : 0) + 'M' : n >= 1e3 ? Math.round(n / 1e3) + 'k' : String(n);
@@ -289,11 +290,11 @@ function contextMenu(c) {
     el('p', {}, `${NAMES[c.provider]} shortens the conversation by itself when it fills up. Everything stays visible here.`));
   return [{ head: 'Context window' }, { node: body }, { name: 'Compact now', note: 'Shorten it now to free up room.', run: () => call('compact', c.id) }];
 }
-function setMode(c, k) { call('update', c.id, { mode: k }); if (k === 'ask' || k === 'edit') { S.settings.mode = k; call('setting', 'mode', k); } }
+function setMode(c, k) { call('update', c.id, { mode: k }); if (['ask', 'edit', 'auto'].includes(k)) { S.settings.mode = k; call('setting', 'mode', k); } }
 function send() {
-  const d = S.drafts.get(key()); const text = input.value.trim(); if (!text && !d.files.length) return;
-  const own = builtIns().find(b => '/' + b.name === text); if (own) { clearInput(); return own.run(); }
-  S.drafts.set(key(), { text: '', files: [] });
+  const d = S.drafts.get(key()); const typed = input.value.trim(); if (!typed && !d.files.length && !d.quotes?.some(q => q.note)) { if (d.quotes?.length) toast('Write what you want to know about it.'); return; } const text = withQuotes(d.quotes, typed);
+  const own = builtIns().find(b => '/' + b.name === typed); if (own) { clearInput(); return own.run(); }
+  S.drafts.set(key(), { text: '', files: [], quotes: [] });
   if (S.proj) sendToProject(text || 'See the attached files.', d.files); else call('send', S.cur, text || 'See the attached files.', d.files).then(toEnd);
   drawDock();
 }
@@ -367,7 +368,7 @@ function event(e) {
     if (mine) { if (before && before.projectId !== e.chat.projectId) return openProject(S.proj); const s = atEnd(); if (before && before.title !== e.chat.title) for (const i of S.items) if (i.chatId === e.chat.id) redraw(i); drawHead(); drawProjectBar(); typing(); if (s) toEnd(); }
     if (e.chat.id === S.cur) { if (e.chat.unread && document.hasFocus()) call('update', S.cur, { unread: false }); drawHead(); drawBar(); if (['busy', 'waiting', 'choosing', 'mode'].some(k => before?.[k] !== e.chat[k])) { const s = atEnd(); if (before?.busy !== e.chat.busy) for (const i of S.items.filter(i => i.final).slice(-2)) redraw(i); typing(); if (s) toEnd(); } }
   } else if (e.type === 'removed') { S.chats.delete(e.id); S.drafts.delete(e.id); drawAgents(); if (S.cur === e.id) { S.cur = null; S.items = []; show(); } drawList(); if (S.proj) openProject(S.proj); }
-  else if (e.type === 'project') { S.projects.set(e.project.id, e.project); drawList(); if (S.proj === e.project.id) drawHead(); }
+  else if (e.type === 'project') { S.projects.set(e.project.id, e.project); drawList(); if (S.proj === e.project.id) drawHead(); else if (chat()?.projectId === e.project.id) drawBar(); }
   else if (e.type === 'project-removed') { S.projects.delete(e.id); if (S.proj === e.id) { S.proj = null; S.items = []; show(); } drawList(); }
   else if (e.type === 'item') { if (e.item.kind === 'tool' && !e.item.live) changed(e.chatId); if (e.chatId === S.cur) upsert(e.item); else if (S.proj && S.chats.get(e.chatId)?.projectId === S.proj && inFeed(e.item)) upsert({ ...e.item, chatId: e.chatId }); }
   else if (e.type === 'delta') { if (e.chatId === S.cur) delta(e.itemId, e.text); }
@@ -375,6 +376,8 @@ function event(e) {
   else if (e.type === 'models') api.call('models', e.provider).then(m => { S.models[e.provider] = m; if (chat()) drawBar(); }).catch(() => {});
   else if (e.type === 'agents') { learnAgents(e.list); if (chat()) drawBar(); }
   else if (e.type === 'accounts') { S.accounts[e.provider] = e.list; refresh(e.provider); if (S.proj) drawHead(); }
+  else if (e.type === 'groups') { S.groups = e.list; drawList(); }
+  else if (e.type === 'window') windowState(e);
   else if (e.type === 'open') open(e.id);
   else paneEvent(e);
 }
@@ -391,6 +394,6 @@ addEventListener('DOMContentLoaded', async () => {
     if (e.key === 'Escape') { if (!$('menu').hidden) closeMenu(); else if (popKind) closePopover(); else if (chat()?.busy && !document.querySelector('dialog[open]')) call('stop', S.cur); }
     else if (e.ctrlKey && k === 'b') does(toggleBar); else if (e.ctrlKey && k === 'k') does(() => { document.body.classList.contains('noside') && toggleBar(); $('search').focus(); $('search').select(); }); else if (e.ctrlKey && k === 'n') does(() => create(S.proj || chat()?.projectId || null));
   });
-  const i = await call('init'); S.settings = i.settings; S.home = i.home; for (const c of i.chats) S.chats.set(c.id, c); for (const p of i.projects) S.projects.set(p.id, p); learnAgents(i.agents || []); startPanes(i.settings); drawAgents(); drawUsage();
+  const i = await call('init'); S.settings = i.settings; S.home = i.home; S.groups = i.groups; windowState(i.window); for (const c of i.chats) S.chats.set(c.id, c); for (const p of i.projects) S.projects.set(p.id, p); learnAgents(i.agents || []); startPanes(i.settings); drawAgents(); drawUsage();
   const l = i.settings.last || {}; if (S.chats.has(l.chat)) open(l.chat); else if (S.projects.has(l.project)) openProject(l.project); else show(); refresh('claude'); refresh('gpt');
 });

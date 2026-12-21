@@ -35,7 +35,7 @@ function speaker(item) {
 }
 function setTarget(id) { S.targets.set(S.proj, id); drawProjectBar(); input.focus(); }
 function drawProjectDock() {
-  const p = project(); const draft = S.drafts.get(p.id) || { text: '', files: [] }; S.drafts.set(p.id, draft);
+  const p = project(); const draft = S.drafts.get(p.id) || { text: '', files: [], quotes: [] }; S.drafts.set(p.id, draft);
   composer(draft, 'any', 'Message the project'); drawProjectBar();
 }
 function drawProjectBar() {
@@ -57,7 +57,7 @@ function projectMenu(e, p) {
   menu(at, [
     { name: 'New chat in this project', run: () => create(p.id) }, { name: 'Add chats you already have', run: () => addChats(p) },
     p.brief ? { name: 'Open project brief', run: () => api.call('brief', p.id).then(s => s && call('openFolder', s.dir)) } : { name: 'Add project brief', note: 'Plan, progress, to-dos, memory', run: async () => { await call('addBrief', p.id); briefs.delete(p.id); if (P.side) drawSide(); } },
-    { name: 'Rename', run: () => dialogBox('Rename project', '', p.name, 'Rename', v => v && call('updateProject', p.id, { name: v })) }, { name: 'Open project folder', run: () => call('openFolder', p.cwd) },
+    { name: 'Rename', run: () => dialogBox('Rename project', '', p.name, 'Rename', v => v && call('updateProject', p.id, { name: v })) }, { name: p.pinned ? 'Unpin' : 'Pin to top', run: () => call('updateProject', p.id, { pinned: !p.pinned }) }, { name: 'Folders…', note: folderNote(p), run: () => folderMenu(at, p, true) },
     ...['claude', 'gpt'].filter(many).map(ai => { const pin = accs(ai).find(a => a.id === p.accounts?.[ai])?.id; const set = id => call('updateProject', p.id, { accounts: { ...p.accounts, [ai]: id } });
       return { name: `${NAMES[ai]} account`, note: pin ? accName(ai, pin) : 'Same as everywhere', run: () => menu(at, [{ head: `${NAMES[ai]} account for this project` }, { name: 'Same as everywhere', on: !pin, run: () => set(null) }, ...accs(ai).map(a => ({ name: accName(ai, a.id), on: a.id === pin, run: () => set(a.id) }))]) }; }),
     { name: 'Remove project…', bad: true, run: () => dialogBox(`Remove "${p.name}"?`, 'Its chats are kept and move back to the ordinary list. Files are not touched.', null, 'Remove project', () => call('removeProject', p.id)) },
