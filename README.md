@@ -19,7 +19,16 @@ A Windows desktop app that puts Claude, GPT and other coding agents in one windo
 
 Claude and GPT run through their makers' own programs, signed in with your own accounts: Claude through the Claude Agent SDK, GPT through `codex app-server`. The app never reads or stores passwords or tokens.
 
-## Run it
+## Download
+
+Take the zip from [Releases](https://github.com/SimonAchton/uniroof/releases), unzip it anywhere and start `Uniroof.exe`. Windows warns about an unknown publisher the first time, because the app is not signed: choose More info, then Run anyway.
+
+- GPT needs the OpenAI Codex app installed and signed in.
+- Claude runs in Anthropic's own program, which is not in the zip. The app downloads it from Anthropic's npm page when you press Get Claude, and checks that it is the published file.
+
+Uniroof is not made or endorsed by Anthropic or OpenAI.
+
+## Run it from the code
 
 Needs Node.js, and the OpenAI Codex app installed for the GPT side (the app uses the `codex.exe` it installs). Claude comes with the npm packages.
 
@@ -30,7 +39,7 @@ npm start
 
 For another coding agent, install its own program and sign in to it once; the app finds it on your PATH. Gemini CLI now serves paid API keys and Code Assist only; with a Google account use Antigravity CLI (`agy`).
 
-Package it for Windows with `node build.cjs`. The app goes to `dist/Uniroof-win32-x64/`.
+Package it for Windows with `node build.cjs`. The app goes to `dist/Uniroof-win32-x64/`. That copy contains Anthropic's program and is for your own use; `node build.cjs share` makes the zip that may be passed on.
 
 ## Tests
 

@@ -4,7 +4,7 @@ const $ = id => document.getElementById(id);
 const NAMES = { claude: 'Claude', gpt: 'GPT' };
 const MODES = { ask: ['Ask first', 'Reads files freely. Asks before changing anything or running commands.'], edit: ['Edit files', 'Changes files in the chat\'s folders without asking. Still asks before riskier steps.'], auto: ['Auto', 'Works on its own. A second AI check looks at each risky step and stops it or asks you.'], plan: ['Plan only', 'Looks around and proposes a plan. Changes nothing.'], full: ['Bypass permissions', 'Never asks and nothing checks it. Can change anything on this computer.'] };
 const REVIEW = 'Review the uncommitted changes in this folder. Look for bugs, risks and leftovers, most serious first. Do not change any files.';
-const S = { chats: new Map(), projects: new Map(), groups: [], cur: null, proj: null, targets: new Map(), finding: 0, items: [], shown: 150, settings: {}, home: '', tab: 'chats', earlier: null, preview: null, models: {}, status: {}, usage: {}, accounts: {}, looks: { claude: {}, gpt: {} }, adding: {}, drafts: new Map(), commands: new Map() };
+const S = { chats: new Map(), projects: new Map(), groups: [], cur: null, proj: null, targets: new Map(), finding: 0, items: [], shown: 150, settings: {}, ways: ['claudeai'], home: '', tab: 'chats', earlier: null, preview: null, models: {}, status: {}, usage: {}, accounts: {}, looks: { claude: {}, gpt: {} }, adding: {}, drafts: new Map(), commands: new Map() };
 
 // el('div.card', { onclick }, child, 'text') -> element. Text is always inserted as text, never as HTML.
 const some = kids => kids.flat().filter(k => k !== null && k !== undefined && k !== false && k !== '');
@@ -83,9 +83,17 @@ function find(q) {
 async function refresh(p) {
   S.accounts[p] = await api.call('accounts', p).catch(() => []); const on = inUse(p); S.status[p] = await api.call('status', p).catch(e => ({ signedIn: false, error: e.message })); S.looks[p][on] = { ...S.looks[p][on], ...S.status[p] }; S.usage[p] = S.looks[p][on].usage || S.accounts[p].find(a => a.active)?.usage; drawUsage(); if (S.status[p].signedIn) api.call('refreshUsage', p).catch(() => {}); api.call('models', p).then(m => { S.models[p] = m; if (chat()) drawBar(); }).catch(() => {});
 }
-async function signIn(p) {
+// The sign-ins this copy of the app offers for Claude: with a subscription, with an API account, or both.
+const WAYS = { claudeai: ['Sign in to Claude', 'Sign in with your own subscription. It opens in your browser.'], console: ['Sign in with an API account', 'Sign in with your own Anthropic API account. It opens in your browser, and Anthropic bills what you use there.'] };
+const waysIn = p => p === 'claude' ? S.ways : ['']; const wayIn = (p, w) => WAYS[w]?.[0] || `Sign in to ${NAMES[p]}`;
+const GET = 'Claude runs in Anthropic’s own program. Uniroof downloads it from Anthropic’s npm page and checks that it is the published file.';
+async function getClaude() {
+  if (S.fetching !== undefined) return; S.fetching = 0; drawUsage(); if (popKind === 'usage') showUsage();
+  try { await api.call('getClaude'); S.fetching = undefined; await refresh('claude'); toast(S.status.claude?.signedIn ? 'Claude is ready.' : 'Claude is ready. Sign in to use it.'); } catch (e) { S.fetching = undefined; toast(e.message); } if (popKind === 'usage') showUsage(); if (chat()) drawLog();
+}
+async function signIn(p, way) {
   S.status[p] = { busy: true }; drawUsage(); toast(`${NAMES[p]}'s sign-in page is opening in your browser.`);
-  try { await api.call('signIn', p); toast(`Signed in to ${NAMES[p]}.`); } catch (e) { toast(e.message); } await refresh(p);
+  try { await api.call('signIn', p, null, way); toast(`Signed in to ${NAMES[p]}.`); } catch (e) { toast(e.message); } await refresh(p);
 }
 
 // --- menus and dialogs ------------------------------------------------------------------------------------------
@@ -152,7 +160,7 @@ function draw(item) {
       el('div', {}, markdown(item.text), S.chats.has(id) ? el('button.btn', { onclick: () => open(id) }, 'Open this chat') : null));
   }
   if (item.kind === 'todo') return todoView(item, 'Plan');
-  if (item.kind === 'error') return el('div.card', {}, inProject ? speaker(item) : null, el('p.error', {}, item.text), item.code?.startsWith('signin-') ? el('div.go', {}, el('button.btn.main', { onclick: () => signIn(item.code.slice(7)) }, `Sign in to ${NAMES[item.code.slice(7)]}`), inProject ? null : el('button.btn', { onclick: retry }, 'Send again')) : null);
+  if (item.kind === 'error') return el('div.card', {}, inProject ? speaker(item) : null, el('p.error', {}, item.text), item.code?.startsWith('signin-') ? el('div.go', {}, ...waysIn(item.code.slice(7)).map((w, n) => el(n ? 'button.btn' : 'button.btn.main', { onclick: () => signIn(item.code.slice(7), w) }, wayIn(item.code.slice(7), w))), inProject ? null : el('button.btn', { onclick: retry }, 'Send again')) : item.code === 'missing-claude' ? el('div.go', {}, el('button.btn.main', { onclick: () => { getClaude(); showUsage(); } }, 'Get Claude')) : null);
   if (item.kind === 'note') return el('p.note', {}, item.text);
   if (item.kind === 'ask') return item.ask === 'question' ? drawQuestion(item) : drawPermission(item, c);
   if (item.kind === 'thinking') return el('p', {}, item.text);
@@ -374,6 +382,7 @@ function event(e) {
   else if (e.type === 'delta') { if (e.chatId === S.cur) delta(e.itemId, e.text); }
   else if (e.type === 'usage') { const id = e.account || inUse(e.provider); (S.looks[e.provider][id] ||= {}).usage = e.usage; if (id === inUse(e.provider)) S.usage[e.provider] = e.usage; drawUsage(); }
   else if (e.type === 'models') api.call('models', e.provider).then(m => { S.models[e.provider] = m; if (chat()) drawBar(); }).catch(() => {});
+  else if (e.type === 'fetching') { S.fetching = e.mb; const x = document.querySelector('#popover .got'); if (x) x.textContent = got(); }
   else if (e.type === 'agents') { learnAgents(e.list); if (chat()) drawBar(); }
   else if (e.type === 'accounts') { S.accounts[e.provider] = e.list; refresh(e.provider); if (S.proj) drawHead(); }
   else if (e.type === 'groups') { S.groups = e.list; drawList(); }
@@ -394,6 +403,6 @@ addEventListener('DOMContentLoaded', async () => {
     if (e.key === 'Escape') { if (!$('menu').hidden) closeMenu(); else if (popKind) closePopover(); else if (chat()?.busy && !document.querySelector('dialog[open]')) call('stop', S.cur); }
     else if (e.ctrlKey && k === 'b') does(toggleBar); else if (e.ctrlKey && k === 'k') does(() => { document.body.classList.contains('noside') && toggleBar(); $('search').focus(); $('search').select(); }); else if (e.ctrlKey && k === 'n') does(() => create(S.proj || chat()?.projectId || null));
   });
-  const i = await call('init'); S.settings = i.settings; S.home = i.home; S.groups = i.groups; windowState(i.window); for (const c of i.chats) S.chats.set(c.id, c); for (const p of i.projects) S.projects.set(p.id, p); learnAgents(i.agents || []); startPanes(i.settings); drawAgents(); drawUsage();
+  const i = await call('init'); S.settings = i.settings; S.home = i.home; S.ways = i.ways || S.ways; S.groups = i.groups; windowState(i.window); for (const c of i.chats) S.chats.set(c.id, c); for (const p of i.projects) S.projects.set(p.id, p); learnAgents(i.agents || []); startPanes(i.settings); drawAgents(); drawUsage();
   const l = i.settings.last || {}; if (S.chats.has(l.chat)) open(l.chat); else if (S.projects.has(l.project)) openProject(l.project); else show(); refresh('claude'); refresh('gpt');
 });

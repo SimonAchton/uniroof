@@ -6,9 +6,9 @@ const prefer = (now, was) => fs.existsSync(now) || !fs.existsSync(was) ? now : w
 const DATA = process.env.UNIROOF_DATA || prefer(path.join(os.homedir(), '.uniroof'), path.join(os.homedir(), '.switchboard'));
 app.setPath('userData', path.join(DATA, 'window')); app.setAppUserModelId('Uniroof');
 const { search, Index } = require('./search.cjs'); const brief = require('./brief.cjs'); const copies = require('./copies.cjs'); const { instructions } = require('./peer-tools.cjs'); const { Store } = require('./store.cjs'); const { Hub, NAMES, uid } = require('./hub.cjs'); const { Claude } = require('./claude.cjs'); const { Codex } = require('./codex.cjs'); const { PeerHttp } = require('./mcp-http.cjs'); const { Acp } = require('./acp.cjs'); const agentKit = require('./agents.cjs'); const { Accounts } = require('./accounts.cjs'); const { Router } = require('./router.cjs'); const { Terminals } = require('./panes/terminal.cjs'); const { Browser } = require('./panes/browser.cjs'); const files = require('./panes/files.cjs');
-const { shape, state, act } = require('./shape.cjs');
+const { shape, state, act } = require('./shape.cjs'); const { Program } = require('./claude-program.cjs');
 
-let win, hub, peer;
+let win, hub, peer, program;
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
   app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
@@ -21,7 +21,7 @@ const hold = (id, work) => { const p = work.catch(() => {}).finally(() => hub.re
 const commandsFor = root => ({ setup: '', cleanup: '', ...hub.store.data.settings.copies?.[root.toLowerCase()] });
 async function start() {
   hub = new Hub(new Store(DATA)); hub.ready = new Map(); peer = new PeerHttp(hub); await peer.start(); index = new Index(path.join(DATA, 'search'), process.env.UNIROOF_HISTORY); if (!process.env.UNIROOF_DATA) setTimeout(() => index.update().catch(() => {}), 8000); // builds quietly after start-up
-  const own = path.join(DATA, 'accounts'); hub.providers = { claude: new Accounts(hub, 'claude', own, a => new Claude(hub, DATA, a)), gpt: new Accounts(hub, 'gpt', own, a => new Codex(hub, peer, a)) };
+  const own = path.join(DATA, 'accounts'); program = new Program(DATA); hub.providers = { claude: new Accounts(hub, 'claude', own, a => new Claude(hub, DATA, a, program)), gpt: new Accounts(hub, 'gpt', own, a => new Codex(hub, peer, a)) };
   Accounts.tidy(own, hub.providers); hub.router = new Router(hub); for (const a of agentKit.catalogue(hub.store.data.settings)) addAgent(a);
   instructions.extra = c => { const p = c.projectId && hub.projects.find(x => x.id === c.projectId); return p?.brief && brief.state(p.cwd) ? brief.guide(p.name, path.join(p.cwd, brief.DIR), c.role === 'manager') : ''; };
   const guide = instructions.extra; instructions.extra = c => { const l = hub.dirs(c); return guide(c) + (l.length ? `\n\nBesides the chat's own folder, the user gave this chat access to these folders:\n${l.map(d => '- ' + d).join('\n')}` : ''); };
@@ -91,7 +91,7 @@ const API = {
     if (hub.chats.some(c => c.provider === id && hub.state(c.id).busy)) throw new Error('A chat is still working with this agent. Stop it first.');
     hub.providers[id]?.closeAll(); s.custom = s.custom.filter(c => c.id !== id); s.on = s.on.filter(x => x !== id); return toldAgents();
   },
-  init: () => ({ window: state(win), agents: agentList(), chats: hub.list(), projects: hub.projects, groups: hub.groups, settings: hub.store.data.settings, home: folder() }),
+  init: () => ({ window: state(win), ways: program.ways, agents: agentList(), chats: hub.list(), projects: hub.projects, groups: hub.groups, settings: hub.store.data.settings, home: folder() }),
   setting: (k, v) => { hub.store.data.settings[k] = v; hub.store.save(); if (k === 'theme') nativeTheme.themeSource = v; },
   items: id => { hub.chat(id); return hub.items(id); },
   create: o => { // from: a chat this one starts out of, so it works in the same place
@@ -130,7 +130,8 @@ const API = {
   settle: (id, ask, answer) => hub.settle(id, ask, answer),
   status: p => provider(p).status(), models: p => provider(p).models(),
   accounts: p => provider(p).list(), account: (p, id) => provider(p).look(id), useAccount: (p, id) => provider(p).use(id), nameAccount: (p, id, name) => provider(p).rename(id, name), removeAccount: (p, id) => provider(p).remove(id), addAccount: p => provider(p).add(external), cancelSignIn: p => provider(p).cancelSignIn(),
-  signIn: (p, id) => provider(p).signIn(id || provider(p).active, external),
+  signIn: (p, id, way) => provider(p).signIn(id || provider(p).active, external, way),
+  getClaude: async () => { await program.fetch(mb => hub.emit('event', { type: 'fetching', mb })); hub.router.signedIn = {}; },
   history: async () => {
     const used = new Set(hub.chats.flatMap(c => [c.session, ...Object.values(c.parked || {}).map(p => p.session)])); const out = { rows: [], errors: [] };
     await Promise.all(Object.entries(hub.providers).map(async ([k, p]) => { try { out.rows.push(...(await p.history(400)).filter(h => !used.has(h.id))); } catch (e) { out.errors.push(`${NAMES[k]}: ${e.message}`); } }));

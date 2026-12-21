@@ -2,7 +2,7 @@
 // Claude chats: runs Anthropic's own Claude Code program (bundled with the Agent SDK) with the user's own sign-in.
 const fs = require('node:fs'); const path = require('node:path'); const os = require('node:os'); const { spawn } = require('node:child_process');
 const { cleanEnv, attached } = require('./env.cjs'); const { peerTools, instructions, OURS, SENDS, describe: ours } = require('./peer-tools.cjs'); const usage = require('./usage.cjs');
-const EXE = path.join(__dirname, '..', 'node_modules', '@anthropic-ai', 'claude-agent-sdk-win32-x64', 'claude.exe');
+const { Program } = require('./claude-program.cjs');
 const IDLE_MS = 15 * 60e3;
 const MODES = { plan: 'plan', ask: 'default', edit: 'acceptEdits', auto: 'auto', full: 'bypassPermissions' };
 const IMAGES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' };
@@ -34,7 +34,8 @@ const HELPERS = {
 };
 
 class Claude {
-  constructor(hub, dir, account = { id: 'main' }) { this.hub = hub; this.dir = dir; this.account = account; this.runs = new Map(); this.sdk = import('@anthropic-ai/claude-agent-sdk'); }
+  constructor(hub, dir, account = { id: 'main' }, program = new Program(dir)) { this.hub = hub; this.dir = dir; this.account = account; this.program = program; this.runs = new Map(); }
+  get sdk() { return this.program.sdk(); }
 
   env() { this.account.prepare?.(); return { ...cleanEnv(), ...(this.account.dir ? { CLAUDE_CONFIG_DIR: this.account.dir } : {}) }; }
   // Tool servers the user added to Claude Code are kept in main's own state file, which other accounts do not read.
@@ -50,7 +51,7 @@ class Claude {
       tools: peerTools(this.hub, chat.id).map(t => tool(t.name, t.description, t.schema, t.run, { annotations: { readOnlyHint: t.readOnly } })) });
     fs.mkdirSync(chat.cwd, { recursive: true }); run.model = want.model || null; run.effort = want.effort || null;
     run.q = query({ prompt: feed(), options: {
-      cwd: chat.cwd, additionalDirectories: this.hub.dirs?.(chat) || [], pathToClaudeCodeExecutable: EXE, env: { ...this.env(), CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1' },
+      cwd: chat.cwd, additionalDirectories: this.hub.dirs?.(chat) || [], pathToClaudeCodeExecutable: this.program.exe, env: { ...this.env(), CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1' },
       ...(want.model ? { model: want.model } : {}), ...(want.effort ? { effort: want.effort } : {}), agents: HELPERS,
       hooks: { PreToolUse: [{ matcher: 'Agent', hooks: [i => this.helper(chat, i)], timeout: 20 }] },
       ...(chat.session ? { resume: chat.session } : chat.forkFrom ? { resume: chat.forkFrom, forkSession: true } : {}),
@@ -188,30 +189,31 @@ class Claude {
   async quick(instructions, input, schema) { // one cheap question outside every chat
     const { query } = await this.sdk; const abort = new AbortController(); const stop = setTimeout(() => abort.abort(), 15000);
     try {
-      for await (const m of query({ prompt: input, options: { cwd: this.dir, env: this.env(), pathToClaudeCodeExecutable: EXE, model: 'haiku', effort: 'low', systemPrompt: instructions, tools: [], settingSources: [], persistSession: false, maxTurns: 3, outputFormat: { type: 'json_schema', schema }, abortController: abort } }))
+      for await (const m of query({ prompt: input, options: { cwd: this.dir, env: this.env(), pathToClaudeCodeExecutable: this.program.exe, model: 'haiku', effort: 'low', systemPrompt: instructions, tools: [], settingSources: [], persistSession: false, maxTurns: 3, outputFormat: { type: 'json_schema', schema }, abortController: abort } }))
         if (m.type === 'result') return m.structured_output || null;
     } finally { clearTimeout(stop); }
     return null;
   }
   exec(args, onSpawn) {
     return new Promise((ok, bad) => {
-      const p = spawn(EXE, args, { env: this.env(), windowsHide: true }); onSpawn?.(p); let out = '';
+      const p = spawn(this.program.exe, args, { env: this.env(), windowsHide: true }); onSpawn?.(p); let out = '';
       p.stdout.on('data', d => { out += d; }); p.stderr.on('data', d => { out += d; }); p.on('error', bad); p.on('close', code => ok({ code, out }));
     });
   }
   async status() {
-    try { const { out } = await this.exec(['auth', 'status']); const s = JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1)); return { signedIn: !!s.loggedIn, plan: s.subscriptionType || '', email: s.email || '', org: s.orgId || '' }; }
-    catch (e) { return { signedIn: false, error: e.message }; }
+    try { this.program.check(); const { out } = await this.exec(['auth', 'status']); const s = JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1)); return { signedIn: !!s.loggedIn, plan: s.subscriptionType || '', email: s.email || '', org: s.orgId || '' }; }
+    catch (e) { return { signedIn: false, error: e.message, code: e.code }; }
   }
-  async signIn() {
-    this.login?.kill(); const r = await this.exec(['auth', 'login', '--claudeai'], p => { this.login = p; }); this.login = null;
+  async signIn(_, way) {
+    this.program.check(); if (!this.program.ways.includes(way)) way = this.program.ways[0];
+    this.login?.kill(); const r = await this.exec(['auth', 'login', '--' + way], p => { this.login = p; }); this.login = null;
     if (r.code !== 0) throw new Error(r.code === null ? 'Sign-in was cancelled.' : r.out.trim().slice(-400) || 'Sign-in was not completed.');
   }
   cancelSignIn() { this.login?.kill(); }
   async signOut() { await this.exec(['auth', 'logout']); }
   async aside(fn, o = {}) { // opens Claude without a conversation, only to ask it about itself
     const { query } = await this.sdk; let end; const idle = new Promise(r => { end = r; });
-    const q = query({ prompt: (async function* () { await idle; })(), options: { cwd: this.dir, env: this.env(), pathToClaudeCodeExecutable: EXE, settingSources: [], persistSession: false, ...o } });
+    const q = query({ prompt: (async function* () { await idle; })(), options: { cwd: this.dir, env: this.env(), pathToClaudeCodeExecutable: this.program.exe, settingSources: [], persistSession: false, ...o } });
     try { return await fn(q); } finally { end(); q.close(); }
   }
   models() {

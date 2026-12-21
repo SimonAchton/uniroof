@@ -75,7 +75,7 @@ class Accounts {
   }
   use(id) { this.row(id); this.data.active = id; this.told(); }
   rename(id, name) { this.row(id).name = String(name).trim().slice(0, 40); this.told(); }
-  async signIn(id, openUrl) { const x = this.get(id); await x.signIn(openUrl); return x.status(); }
+  async signIn(id, openUrl, way) { const x = this.get(id); await x.signIn(openUrl, way); return x.status(); }
   cancelSignIn() { for (const x of this.open.values()) x.cancelSignIn?.(); }
   // A new account is kept only once its sign-in is complete, and only when it is not one that is already here.
   async add(openUrl) {

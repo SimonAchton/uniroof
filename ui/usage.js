@@ -5,7 +5,7 @@ const top1 = p => { const l = (S.usage[p]?.windows || []).filter(w => !w.scoped)
 function svg(tag, attrs, ...kids) { const n = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v); n.append(...kids); return n; }
 const arc = (c, r, cls, pct) => svg('circle', { cx: c, cy: c, r, class: cls, 'stroke-dasharray': 2 * Math.PI * r, 'stroke-dashoffset': 2 * Math.PI * r * (1 - pct / 100), ...(pct <= 0 ? { visibility: 'hidden' } : {}) });
 function drawUsage() {
-  const say = p => { const s = S.status[p]; const n = top1(p); return !s ? null : s.busy ? 'signing in' : !s.signedIn ? 'signed out' : n === null ? 'signed in' : `${n}%`; };
+  const say = p => { const s = S.status[p]; const n = top1(p); return !s ? null : s.busy ? 'signing in' : s.code === 'missing-claude' ? 'not set up' : !s.signedIn ? 'signed out' : n === null ? 'signed in' : `${n}%`; };
   const ring = (p, r) => { const n = S.status[p]?.signedIn ? top1(p) : null; return [svg('circle', { cx: 16, cy: 16, r, class: `track ${n === null ? 'off' : p}` }), ...(n ? [arc(16, r, p, n)] : [])]; };
   const line = ['claude', 'gpt'].map(p => say(p) && `${NAMES[p]} ${say(p)}`).filter(Boolean).join('  ·  ') || 'Checking…';
   $('usage').replaceChildren(svg('svg', { viewBox: '0 0 32 32', class: 'rings', 'aria-hidden': 'true' }, ...ring('claude', 13.6), ...ring('gpt', 8.6)), el('span', {}, 'Usage', el('small', {}, line)));
@@ -39,10 +39,12 @@ function chooser(p) {
 }
 const adder = p => S.adding[p] ? el('div.adding', {}, el('p', {}, 'Waiting for your browser sign-in.'), el('button.btn', { onclick: () => { S.adding[p] = false; call('cancelSignIn', p); showUsage(); } }, 'Cancel')) : el('button.add', { onclick: () => addAccount(p) }, icon('plus'), 'Add account');
 
+const got = () => `Downloading… ${S.fetching} MB so far.`;
 function account(p) {
   const s = S.status[p]; const u = S.usage[p]; const head = el(`h3.${p}`, {}, el('i'), NAMES[p], s?.signedIn && u?.plan ? el('small', {}, u.plan === 'prolite' ? 'Pro Lite' : u.plan.replace(/_/g, ' ')) : null);
   if (!s) return el('section', {}, head, el('p', {}, 'Checking…')); if (s.busy) return el('section', {}, head, el('p', {}, 'Finish signing in in your browser.'));
-  if (!s.signedIn) return el('section', {}, head, chooser(p), el('p', {}, s.code === 'missing-gpt' ? s.error : 'Sign in with your own subscription. It opens in your browser.'), s.code === 'missing-gpt' ? null : el('button.btn.main', { onclick: () => signIn(p) }, `Sign in to ${NAMES[p]}`), many(p) || S.adding[p] ? adder(p) : null);
+  if (s.code === 'missing-claude') return el('section', {}, head, S.fetching === undefined ? el('p', {}, GET) : el('p.got', { role: 'status' }, got()), S.fetching === undefined ? el('button.btn.main', { onclick: getClaude }, 'Get Claude') : null);
+  if (!s.signedIn) return el('section', {}, head, chooser(p), el('p', {}, s.code === 'missing-gpt' ? s.error : p === 'claude' && S.ways.length === 1 ? WAYS[S.ways[0]][1] : 'Sign in with your own account. It opens in your browser.'), s.code === 'missing-gpt' ? null : el('div.go', {}, ...waysIn(p).map((w, n) => el(n ? 'button.btn' : 'button.btn.main', { onclick: () => signIn(p, w) }, wayIn(p, w)))), many(p) || S.adding[p] ? adder(p) : null);
   return el('section', {}, head, chooser(p), ...(u?.windows.length ? u.windows.map(w => { const n = nowUsed(w); return el(`div.meter.${p}`, { role: 'meter', 'aria-valuenow': n, 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-label': `${NAMES[p]}, ${w.name}` }, el('div', {}, el('span', {}, w.name), el('span', {}, `${n}% used`)), el('span.track', {}, el('span', { style: `width:${n}%` })), el('small', {}, resets(w.resetsAt))); }) : [el('p', {}, 'Usage is shown after the first answer.')]), adder(p));
 }
 function showUsage() {
