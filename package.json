@@ -3,6 +3,7 @@
   "productName": "Uniroof",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "description": "Claude and GPT chats in one window, able to message each other",
   "main": "src/main.cjs",
   "scripts": {

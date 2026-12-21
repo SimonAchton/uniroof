@@ -35,3 +35,7 @@ Package it for Windows with `node build.cjs`. The app goes to `dist/Uniroof-win3
 ## Tests
 
 `bash test/all.sh <output folder>` runs the logic, window and program tests side by side. Some tests send short real messages to both AIs.
+
+## Licence
+
+[MIT](LICENSE). The icons in `ui/icons.js` come from [Lucide](https://lucide.dev) under [their own licence](ui/icons-LICENSE.txt). The Claude and Codex programs the app runs are not part of this repo and have their makers' terms.
