@@ -10,7 +10,6 @@ class Program {
     if (!fs.existsSync(path.join(own, EXE, 'claude.exe'))) try { this.plan = JSON.parse(fs.readFileSync(path.join(app, 'claude-program.json'), 'utf8')); } catch { /* a damaged copy: reported as missing */ }
     this.base = this.plan ? path.join(data, 'programs') : null; this.dir = this.plan ? path.join(this.base, 'claude-' + this.plan.version, 'node_modules') : own;
   }
-  get ways() { return this.plan?.signIn || ['claudeai']; } // the sign-ins this copy offers
   get exe() { return path.join(this.dir, EXE, 'claude.exe'); }
   get ready() { return fs.existsSync(this.exe) && fs.existsSync(path.join(this.dir, LIB, 'sdk.mjs')); }
   check() { if (!this.ready) throw Object.assign(new Error('Claude runs in Anthropic’s own program, which is not on this computer yet.'), { code: 'missing-claude' }); }

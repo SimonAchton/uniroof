@@ -91,7 +91,7 @@ const API = {
     if (hub.chats.some(c => c.provider === id && hub.state(c.id).busy)) throw new Error('A chat is still working with this agent. Stop it first.');
     hub.providers[id]?.closeAll(); s.custom = s.custom.filter(c => c.id !== id); s.on = s.on.filter(x => x !== id); return toldAgents();
   },
-  init: () => ({ window: state(win), ways: program.ways, agents: agentList(), chats: hub.list(), projects: hub.projects, groups: hub.groups, settings: hub.store.data.settings, home: folder() }),
+  init: () => ({ window: state(win), agents: agentList(), chats: hub.list(), projects: hub.projects, groups: hub.groups, settings: hub.store.data.settings, home: folder() }),
   setting: (k, v) => { hub.store.data.settings[k] = v; hub.store.save(); if (k === 'theme') nativeTheme.themeSource = v; },
   items: id => { hub.chat(id); return hub.items(id); },
   create: o => { // from: a chat this one starts out of, so it works in the same place
@@ -130,7 +130,7 @@ const API = {
   settle: (id, ask, answer) => hub.settle(id, ask, answer),
   status: p => provider(p).status(), models: p => provider(p).models(),
   accounts: p => provider(p).list(), account: (p, id) => provider(p).look(id), useAccount: (p, id) => provider(p).use(id), nameAccount: (p, id, name) => provider(p).rename(id, name), removeAccount: (p, id) => provider(p).remove(id), addAccount: p => provider(p).add(external), cancelSignIn: p => provider(p).cancelSignIn(),
-  signIn: (p, id, way) => provider(p).signIn(id || provider(p).active, external, way),
+  signIn: (p, id) => provider(p).signIn(id || provider(p).active, external),
   getClaude: async () => { await program.fetch(mb => hub.emit('event', { type: 'fetching', mb })); hub.router.signedIn = {}; },
   history: async () => {
     const used = new Set(hub.chats.flatMap(c => [c.session, ...Object.values(c.parked || {}).map(p => p.session)])); const out = { rows: [], errors: [] };

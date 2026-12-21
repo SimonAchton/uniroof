@@ -201,13 +201,18 @@ class Claude {
     });
   }
   async status() {
-    try { this.program.check(); const { out } = await this.exec(['auth', 'status']); const s = JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1)); return { signedIn: !!s.loggedIn, plan: s.subscriptionType || '', email: s.email || '', org: s.orgId || '' }; }
+    try { this.program.check(); const { out } = await this.exec(['auth', 'status']); const s = JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1)); return { signedIn: !!s.loggedIn, plan: s.subscriptionType || '', api: !!s.loggedIn && !s.subscriptionType && s.authMethod !== 'claude.ai', email: s.email || '', org: s.orgId || '' }; }
     catch (e) { return { signedIn: false, error: e.message, code: e.code }; }
   }
-  async signIn(_, way) {
-    this.program.check(); if (!this.program.ways.includes(way)) way = this.program.ways[0];
-    this.login?.kill(); const r = await this.exec(['auth', 'login', '--' + way], p => { this.login = p; }); this.login = null;
-    if (r.code !== 0) throw new Error(r.code === null ? 'Sign-in was cancelled.' : r.out.trim().slice(-400) || 'Sign-in was not completed.');
+  // Opens Claude's own program in its own window, unchanged. The person chooses there between a subscription, an API account and the rest, and Uniroof
+  // only asks it now and then whether somebody is signed in. It never sees the sign-in itself.
+  async signIn() {
+    this.program.check(); this.login?.kill(); const already = (await this.status()).signedIn; let over = false, cancelled = false;
+    const p = spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/c', 'start "Sign in to Claude" /wait "%UNIROOF_CLAUDE%" /login'], { cwd: this.dir, env: { ...this.env(), UNIROOF_CLAUDE: this.program.exe }, stdio: 'ignore', windowsHide: true, windowsVerbatimArguments: true });
+    const shut = () => { if (!over) spawn(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe'), ['/T', '/F', '/PID', String(p.pid)], { stdio: 'ignore', windowsHide: true }).on('error', () => {}); };
+    const mine = this.login = { kill: () => { cancelled = true; shut(); } }; const closed = new Promise((ok, bad) => { p.on('close', ok); p.on('error', bad); }).finally(() => { over = true; if (this.login === mine) this.login = null; });
+    if (!already) (async () => { while (!over) { await new Promise(r => setTimeout(r, 1500)); if (!over && (await this.status()).signedIn) { setTimeout(shut, 1500); return; } } })(); // signed in: the window has done its work
+    await closed; if (cancelled) throw new Error('Sign-in was cancelled.'); if (!(await this.status()).signedIn) throw new Error('Sign-in was not completed.');
   }
   cancelSignIn() { this.login?.kill(); }
   async signOut() { await this.exec(['auth', 'logout']); }

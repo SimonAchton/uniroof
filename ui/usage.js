@@ -23,13 +23,13 @@ function lookAll(p) { // the ones not in use, at most once a minute
   if (many(p)) for (const a of accs(p)) { const l = S.looks[p][a.id] ||= {}; if (a.active || Date.now() - (l.at || 0) < 60e3) continue; l.at = Date.now(); api.call('account', p, a.id).then(s => { S.looks[p][a.id] = { ...l, ...s, usage: s.usage || l.usage }; drawUsage(); }).catch(() => {}); }
 }
 function addAccount(p) {
-  dialogBox(`Add a ${NAMES[p]} account`, `${NAMES[p]}'s sign-in page opens in your browser. Check that it shows the account you want to add before you approve. Your chats, skills and settings work with every account.`, null, 'Open sign-in page', async () => {
+  dialogBox(`Add a ${NAMES[p]} account`, `${p === 'claude' ? 'Claude’s own sign-in window opens. Choose a subscription or an API account there, and check that your browser' : `${NAMES[p]}'s sign-in page opens in your browser. Check that it`} shows the account you want to add before you approve. Your chats, skills and settings work with every account.`, null, 'Open sign-in', async () => {
     S.adding[p] = true; showUsage(); try { await api.call('addAccount', p); toast(`Added. ${NAMES[p]} now uses this account.`); } catch (e) { if (S.adding[p]) toast(e.message); } S.adding[p] = false; await refresh(p);
   });
 }
 function accountMenu(e, p, a) {
   const name = accName(p, a.id); const out = S.looks[p][a.id]?.signedIn === false;
-  menu(e.currentTarget, [a.active ? null : { name: 'Use this account', run: () => call('useAccount', p, a.id) }, out ? { name: 'Sign in', run: async () => { toast(`${NAMES[p]}'s sign-in page is opening in your browser.`); try { await call('signIn', p, a.id); S.looks[p][a.id].at = 0; await refresh(p); lookAll(p); } catch { /* shown already */ } } } : null,
+  menu(e.currentTarget, [a.active ? null : { name: 'Use this account', run: () => call('useAccount', p, a.id) }, out ? { name: 'Sign in', run: async () => { signInOpens(p); try { await call('signIn', p, a.id); S.looks[p][a.id].at = 0; await refresh(p); lookAll(p); } catch { /* shown already */ } } } : null,
     { name: 'Rename', run: () => dialogBox('Rename account', 'Only used here, for example Work or Private.', name, 'Rename', v => call('nameAccount', p, a.id, v)) },
     a.id === 'main' ? null : { name: 'Remove…', bad: true, run: () => dialogBox(`Remove "${name}"?`, 'This signs the account out of Uniroof. The subscription itself and your chats stay.', null, 'Remove account', () => call('removeAccount', p, a.id)) }]);
 }
@@ -37,15 +37,15 @@ function chooser(p) {
   if (!many(p)) return null; const state = a => { const l = S.looks[p][a.id]; const w = (l?.usage?.windows || []).filter(x => !x.scoped); return !l || l.signedIn === undefined ? 'Checking…' : !l.signedIn ? 'Signed out' : w.length ? w.map(x => `${x.name.replace(/ limit$/, '')} ${nowUsed(x)}%`).join(' · ') : 'Signed in'; };
   return el('div.accs', { role: 'radiogroup', 'aria-label': `${NAMES[p]} account` }, ...accs(p).map(a => el('div', {}, el('button', { role: 'radio', 'aria-checked': String(a.active), onclick: () => a.active || call('useAccount', p, a.id) }, el('span', {}, el('b', {}, accName(p, a.id)), el('small', {}, state(a))), a.active ? icon('check') : null), iconBtn('ellipsis', `Options for ${accName(p, a.id)}`, e => accountMenu(e, p, a)))));
 }
-const adder = p => S.adding[p] ? el('div.adding', {}, el('p', {}, 'Waiting for your browser sign-in.'), el('button.btn', { onclick: () => { S.adding[p] = false; call('cancelSignIn', p); showUsage(); } }, 'Cancel')) : el('button.add', { onclick: () => addAccount(p) }, icon('plus'), 'Add account');
+const adder = p => S.adding[p] ? el('div.adding', {}, el('p', {}, p === 'claude' ? 'Waiting for the sign-in in Claude’s window.' : 'Waiting for your browser sign-in.'), el('button.btn', { onclick: () => { S.adding[p] = false; call('cancelSignIn', p); showUsage(); } }, 'Cancel')) : el('button.add', { onclick: () => addAccount(p) }, icon('plus'), 'Add account');
 
 const got = () => `Downloading… ${S.fetching} MB so far.`;
 function account(p) {
   const s = S.status[p]; const u = S.usage[p]; const head = el(`h3.${p}`, {}, el('i'), NAMES[p], s?.signedIn && u?.plan ? el('small', {}, u.plan === 'prolite' ? 'Pro Lite' : u.plan.replace(/_/g, ' ')) : null);
-  if (!s) return el('section', {}, head, el('p', {}, 'Checking…')); if (s.busy) return el('section', {}, head, el('p', {}, 'Finish signing in in your browser.'));
+  if (!s) return el('section', {}, head, el('p', {}, 'Checking…')); if (s.busy) return el('section', {}, head, el('p', {}, p === 'claude' ? 'Finish signing in in Claude’s window. Close it to stop.' : 'Finish signing in in your browser.'));
   if (s.code === 'missing-claude') return el('section', {}, head, S.fetching === undefined ? el('p', {}, GET) : el('p.got', { role: 'status' }, got()), S.fetching === undefined ? el('button.btn.main', { onclick: getClaude }, 'Get Claude') : null);
-  if (!s.signedIn) return el('section', {}, head, chooser(p), el('p', {}, s.code === 'missing-gpt' ? s.error : p === 'claude' && S.ways.length === 1 ? WAYS[S.ways[0]][1] : 'Sign in with your own account. It opens in your browser.'), s.code === 'missing-gpt' ? null : el('div.go', {}, ...waysIn(p).map((w, n) => el(n ? 'button.btn' : 'button.btn.main', { onclick: () => signIn(p, w) }, wayIn(p, w)))), many(p) || S.adding[p] ? adder(p) : null);
-  return el('section', {}, head, chooser(p), ...(u?.windows.length ? u.windows.map(w => { const n = nowUsed(w); return el(`div.meter.${p}`, { role: 'meter', 'aria-valuenow': n, 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-label': `${NAMES[p]}, ${w.name}` }, el('div', {}, el('span', {}, w.name), el('span', {}, `${n}% used`)), el('span.track', {}, el('span', { style: `width:${n}%` })), el('small', {}, resets(w.resetsAt))); }) : [el('p', {}, 'Usage is shown after the first answer.')]), adder(p));
+  if (!s.signedIn) return el('section', {}, head, chooser(p), el('p', {}, s.code === 'missing-gpt' ? s.error : HOW(p)), s.code === 'missing-gpt' ? null : el('button.btn.main', { onclick: () => signIn(p) }, `Sign in to ${NAMES[p]}`), many(p) || S.adding[p] ? adder(p) : null);
+  return el('section', {}, head, chooser(p), ...(u?.windows.length ? u.windows.map(w => { const n = nowUsed(w); return el(`div.meter.${p}`, { role: 'meter', 'aria-valuenow': n, 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-label': `${NAMES[p]}, ${w.name}` }, el('div', {}, el('span', {}, w.name), el('span', {}, `${n}% used`)), el('span.track', {}, el('span', { style: `width:${n}%` })), el('small', {}, resets(w.resetsAt))); }) : [el('p', {}, s.api ? 'Signed in with an API account. Anthropic bills what you use; there is no weekly limit to show.' : 'Usage is shown after the first answer.')]), adder(p));
 }
 function showUsage() {
   const theme = S.settings.theme || 'system'; const pick = (k, n) => el('button', { role: 'radio', 'aria-checked': String(theme === k), onclick: () => { S.settings.theme = k; call('setting', 'theme', k); showUsage(); } }, n);
