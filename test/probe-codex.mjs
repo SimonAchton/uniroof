@@ -11,7 +11,7 @@ readline.createInterface({input:p.stdout}).on('line',l=>{const m=JSON.parse(l);
  if(m.method==='turn/completed'){console.log('turn',m.params.turn.status,JSON.stringify(m.params.turn.error));done()}});
 setTimeout(()=>{console.log('TIMEOUT',seen);p.kill();process.exit(1)},80000);
 try{
-await call('initialize',{clientInfo:{name:'trilume',title:'Trilume',version:'0.1.0'},capabilities:{experimentalApi:true}});
+await call('initialize',{clientInfo:{name:'uniroof',title:'Uniroof',version:'0.1.0'},capabilities:{experimentalApi:true}});
 p.stdin.write(JSON.stringify({method:'initialized'})+'\n');
 const a=await call('account/read',{refreshToken:false});console.log('account',a.account?.type,a.account?.planType);
 const ms=await call('model/list',{limit:20});console.log('models',ms.data.map(m=>m.id+(m.isDefault?'*':'')+'['+m.supportedReasoningEfforts.map(e=>e.reasoningEffort).join('/')+']').join(' '));

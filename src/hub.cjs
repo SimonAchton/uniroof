@@ -52,7 +52,7 @@ class Hub extends EventEmitter {
   // --- projects ---------------------------------------------------------------------------------------------
   saveProject(p) { this.store.save(); this.emit('event', { type: 'project', project: p }); return p; }
   createProject(o) { const p = { id: uid().slice(0, 8), name: o.name, cwd: o.cwd, createdAt: Date.now() }; this.projects.push(p); return this.saveProject(p); }
-  updateProject(id, patch) { const p = this.project(id); for (const k of ['name', 'cwd', 'collapsed', 'accounts']) if (k in patch) p[k] = patch[k]; return this.saveProject(p); }
+  updateProject(id, patch) { const p = this.project(id); for (const k of ['name', 'cwd', 'collapsed', 'accounts', 'brief']) if (k in patch) p[k] = patch[k]; return this.saveProject(p); }
   removeProject(id) { // the chats stay, as ordinary chats
     this.project(id); for (const c of this.chats) if (c.projectId === id) { c.projectId = null; if (c.role) this.setRole(c, null); this.changed(c); }
     this.store.data.projects = this.projects.filter(p => p.id !== id); this.store.save(); this.emit('closed', id); this.emit('event', { type: 'project-removed', id });
@@ -165,6 +165,7 @@ class Hub extends EventEmitter {
     if (!again) for (const j of jobs) if (j.item.queued) { const l = this.items(c.id); l.splice(l.findIndex(i => i.id === j.item.id), 1); this.put(c.id, { ...j.item, at: Date.now(), queued: false, moved: true }); } // a waiting message moves to where it is answered
     let error = null; s.choosing = !c.model; this.changed(c);
     try {
+      await this.ready?.get(c.id); // its folder is still being set up or put back
       await this.route(c, job); s.choosing = false; this.changed(c);
       if (!s.turn.stopped) await (job.action === 'compact' ? this.providers[c.provider].compact(c, job) : this.providers[c.provider].turn(c, job));
     } catch (e) { error = e; }
@@ -202,7 +203,7 @@ class Hub extends EventEmitter {
     const s = this.state(id); const c = this.chat(id); const item = this.put(id, { kind: 'ask', ...ask, state: 'open' }, false);
     return new Promise(resolve => {
       s.asks.set(item.id, { settle: answer => { if (!s.asks.delete(item.id)) return; this.put(id, { ...item, state: answer ? 'done' : 'expired', answer }); this.changed(c); resolve(answer); } });
-      this.changed(c); this.emit('attention', c);
+      this.changed(c, true); this.emit('attention', c); // a chat that needs an answer moves up the list, like one that finished
     });
   }
   settle(id, askId, answer) { this.state(id).asks.get(askId)?.settle(answer); }

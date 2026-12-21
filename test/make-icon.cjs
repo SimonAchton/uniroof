@@ -1,9 +1,10 @@
 'use strict';
-// Draws the app icon and writes ui/icon.ico (run with electron). Three lights, orange, purple and blue, half behind frosted glass that blends them.
+// Draws the app icon and writes ui/icon.ico (run with electron). Three overlapping pills, orange, purple and blue, whose left ends follow the tile corners, half behind frosted glass that blends them.
 const {app,BrowserWindow}=require('electron'); const fs=require('node:fs'); const path=require('node:path'); const ROOT=path.join(__dirname,'..');
 const O='#ff7a1a', P='#a259ff', B='#2f7bff';
 const tile={dark:['#262830','#0c0d11'],light:['#ffffff','#e4e5ea']};
 const shapes={
+  p1:'<rect x="28" y="28" width="124" height="72" rx="36" fill="#ff7a1a"/><rect x="28" y="92" width="124" height="72" rx="36" fill="#a259ff"/><rect x="28" y="156" width="124" height="72" rx="36" fill="#2f7bff"/>',
   col3:'<circle cx="96" cy="62" r="30" fill="#ff7a1a"/><circle cx="96" cy="128" r="30" fill="#a259ff"/><circle cx="96" cy="194" r="30" fill="#2f7bff"/>',
   col4:'<circle cx="92" cy="68" r="36" fill="#ff7a1a"/><circle cx="92" cy="128" r="36" fill="#a259ff"/><circle cx="92" cy="188" r="36" fill="#2f7bff"/>',
   col:'<circle cx="104" cy="62" r="30" fill="#ff7a1a"/><circle cx="104" cy="128" r="30" fill="#a259ff"/><circle cx="104" cy="194" r="30" fill="#2f7bff"/>',
@@ -45,7 +46,7 @@ const glassSvg=(n,{t,s,g})=>{ const light=t==='light'; const k=n<=32; const id='
   ${glass[g].replace('/>',` fill="url(#${id}sheen)"/>`)}</g>
   ${glass[g].replace('/>',` fill="none" stroke="url(#${id}rim)" stroke-width="${k?5:2}"/>`)}</g>
   ${light?`<rect x="8.5" y="8.5" width="239" height="239" rx="55.5" fill="none" stroke="#000" stroke-opacity=".08"/>`:''}</svg>`; };
-const svg=n=>glassSvg(n,{t:'dark',s:'col3',g:'g3'});
+const svg=n=>glassSvg(n,{t:'dark',s:'p1',g:'g4'}); // P1, picked by the owner 21 Dec 2026
 app.disableHardwareAcceleration(); app.setPath('userData',path.join(ROOT,'dist','icon-tmp'));
 app.whenReady().then(async()=>{ const sizes=[16,24,32,48,64,128,256]; const w=new BrowserWindow({width:300,height:300,show:false,frame:false,transparent:true,webPreferences:{offscreen:true}}); const png=[];
   await w.loadURL('data:text/html,<canvas id=c></canvas>');

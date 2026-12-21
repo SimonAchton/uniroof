@@ -21,7 +21,7 @@ class PeerHttp {
     const chatId = this.tokens.get((req.headers.authorization || '').replace(/^Bearer /, ''));
     if (!chatId || req.headers.host !== `127.0.0.1:${this.port}` || req.headers.origin) { res.writeHead(403).end(); return; }
     if (req.method !== 'POST') { res.writeHead(405).end(); return; }
-    const server = new McpServer({ name: 'trilume', version: '1.0.0' });
+    const server = new McpServer({ name: 'uniroof', version: '1.0.0' });
     for (const t of peerTools(this.hub, chatId)) server.registerTool(t.name, { description: t.description, inputSchema: t.schema, annotations: { readOnlyHint: t.readOnly, destructiveHint: false, openWorldHint: false } }, t.run);
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on('close', () => { transport.close(); server.close(); });

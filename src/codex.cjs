@@ -41,7 +41,7 @@ function mapItem(it) {
     case 'subAgentActivity': return it.kind !== 'started' ? null : { kind: 'tool', title: `Helper started${it.agentPath ? ': ' + it.agentPath.split('/').pop().replace(/_/g, ' ') : ''}${it.model ? ` (${model(it.model)}${it.reasoningEffort ? ', ' + it.reasoningEffort : ''})` : ''}`, status: 'done' };
     case 'fileChange': return { kind: 'tool', title: 'Changed ' + it.changes.map(c => path.basename(c.path)).join(', '), detail: cap(it.changes.map(c => `${c.path}\n${c.diff}`).join('\n\n')), status };
     case 'mcpToolCall':
-      if (it.server === 'trilume') {
+      if (it.server === 'uniroof') {
         if (SENDS.includes(it.tool) && status !== 'failed') return null; // shown as its own "sent" card
         return { kind: 'tool', title: ours(it.tool, it.arguments), status, output: cap(it.error?.message) };
       }
@@ -68,7 +68,7 @@ class Codex {
     p.stderr.on('data', d => { this.stderr = ((this.stderr || '') + d).slice(-2000); }); p.stdin.on('error', () => {});
     p.on('error', () => this.down(p)); p.on('exit', () => this.down(p));
     readline.createInterface({ input: p.stdout }).on('line', l => { let m; try { m = JSON.parse(l); } catch { return; } this.incoming(m); });
-    await this.raw('initialize', { clientInfo: { name: 'trilume', title: 'Trilume', version: '0.1.0' }, capabilities: { experimentalApi: true } });
+    await this.raw('initialize', { clientInfo: { name: 'uniroof', title: 'Uniroof', version: '0.1.0' }, capabilities: { experimentalApi: true } });
     this.write({ method: 'initialized' });
   }
   down(p) {
@@ -150,12 +150,12 @@ class Codex {
       }
       case 'mcpServer/elicitation/request': {
         const yes = { action: 'accept', content: {}, _meta: null }; const no = { action: 'decline', content: null, _meta: null };
-        if (p.serverName === 'trilume') return yes; // our own chat-to-chat tools
+        if (p.serverName === 'uniroof') return yes; // our own chat-to-chat tools
         if (p.mode !== 'form' || Object.keys(p.requestedSchema?.properties || {}).length) return no;
         const r = await ask({ ask: 'permission', title: `GPT wants to use ${p.serverName}`, reason: p.message, detail: '' });
         return r?.decision === 'allow' ? yes : no;
       }
-      default: throw new Error('Not supported by Trilume: ' + m.method);
+      default: throw new Error('Not supported by Uniroof: ' + m.method);
     }
   }
 
@@ -170,7 +170,7 @@ class Codex {
     const sol = await this.family('sol').catch(() => null); const luna = await this.family('luna').catch(() => null); const astra = await this.family('astra').catch(() => null);
     const sizes = sol && luna && astra ? `\n- Model for each built-in helper agent: ${luna} at low effort for lookups, searches and simple edits; ${sol} at medium effort for ordinary work; ${astra} at high effort only for hard problems.` : '';
     const base = { cwd: chat.cwd, approvalPolicy: approval(chat.mode), sandbox: SANDBOX[chat.mode], developerInstructions: instructions(chat) + sizes,
-      config: { 'mcp_servers.trilume': this.peer.config(chat.id), project_doc_fallback_filenames: ['CLAUDE.md'], project_doc_max_bytes: 65536, ...(sol ? { 'agents.default_subagent_model': sol, 'agents.default_subagent_reasoning_effort': 'medium' } : {}) }, ...(want.model ? { model: want.model } : {}) };
+      config: { 'mcp_servers.uniroof': this.peer.config(chat.id), project_doc_fallback_filenames: ['CLAUDE.md'], project_doc_max_bytes: 65536, ...(sol ? { 'agents.default_subagent_model': sol, 'agents.default_subagent_reasoning_effort': 'medium' } : {}) }, ...(want.model ? { model: want.model } : {}) };
     const r = chat.session ? await this.call('thread/resume', { threadId: chat.session, excludeTurns: true, ...base })
       : chat.forkFrom ? await this.call('thread/fork', { threadId: chat.forkFrom, excludeTurns: true, ...base })
         : await this.call('thread/start', base);

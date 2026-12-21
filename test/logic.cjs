@@ -4,7 +4,7 @@ const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),asse
 const {Store}=require('../src/store.cjs'),{Hub}=require('../src/hub.cjs'),{Router}=require('../src/router.cjs'),{peerTools}=require('../src/peer-tools.cjs');
 const wait=ms=>new Promise(r=>setTimeout(r,ms)); let n=0; const ok=(name,c)=>{assert(c,name);n++;};
 function setup(label={kind:'quick',level:1,title:'A title'},fail={}) {
-  const hub=new Hub(new Store(fs.mkdtempSync(path.join(os.tmpdir(),'trilume-test-')))); const log=[]; const st={label};
+  const hub=new Hub(new Store(fs.mkdtempSync(path.join(os.tmpdir(),'uniroof-test-')))); const log=[]; const st={label};
   const ai=p=>({ status:async()=>({signedIn:fail.out!==p}), close:async()=>{}, stop:async()=>{}, configure(){}, models:async()=>p==='claude'?['haiku','sonnet','opus','fable'].map(id=>({id,name:id,efforts:[]})):['gpt-6-luna','gpt-5.6-luna','gpt-6.2-sol','gpt-6-sol','gpt-6.1-terra','gpt-6.3-astra'].map(id=>({id,name:id,efforts:['low','medium','high','xhigh','max']})),
     quick:async(i,t,s)=>s.properties.chat?{...st.label,chat:st.to||'new'}:st.label,
     turn:async(c,job)=>{log.push({p,chat:c.id,run:job.run,text:job.text}); if(st.limit===p){st.limit=null;throw Object.assign(new Error('limit'),{code:'limit'});} c.session||=p+'-'+c.id; await wait(st.slow||5); const a=(st.say||'answer')+' '+log.length; hub.put(c.id,{kind:'assistant',text:a}); hub.answer(c.id,a);} });

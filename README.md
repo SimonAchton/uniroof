@@ -1,4 +1,4 @@
-# Trilume
+# Uniroof
 
 A Windows desktop app that puts Claude, GPT and other coding agents in one window.
 
@@ -6,6 +6,10 @@ A Windows desktop app that puts Claude, GPT and other coding agents in one windo
 - Each message goes to the model that fits it best, or costs least: quick questions to small models, hard work to the strongest ones. See [docs/MODEL_ROUTING.md](docs/MODEL_ROUTING.md).
 - Projects: a group view of several chats, with an optional project manager chat that hands out the work.
 - You can bring in chats you already have in Claude Code and Codex.
+- Search inside every chat, including the ones in Claude Code and Codex, and branch a new chat from any reply.
+- Review changes piece by piece: keep one, undo another.
+- A project brief (plan, progress, to-dos, memory) that every chat in a project reads and updates.
+- Separate git copies, so chats do not write over each other. Setup and cleanup commands come only from the app's own settings, and removing work that exists nowhere else asks twice.
 - Usage for both subscriptions, several sign-ins per AI, a context meter for each chat, and a count of running agents.
 - A browser pane, a terminal and a file view, in light and dark.
 - Other coding agents as chats: Gemini, Antigravity, GitHub Copilot, Cursor, Qwen, Goose, OpenCode and any other agent that speaks the [Agent Client Protocol](https://agentclientprotocol.com). Turn them on under the model menu, "Coding agents…".
@@ -23,7 +27,7 @@ npm start
 
 For another coding agent, install its own program and sign in to it once; the app finds it on your PATH. Gemini CLI now serves paid API keys and Code Assist only; with a Google account use Antigravity CLI (`agy`).
 
-Package it for Windows with `node build.cjs`. The app goes to `dist/Trilume-win32-x64/`.
+Package it for Windows with `node build.cjs`. The app goes to `dist/Uniroof-win32-x64/`.
 
 ## Tests
 

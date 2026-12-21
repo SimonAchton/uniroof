@@ -3,7 +3,7 @@
 const os=require('node:os'),fs=require('node:fs'),path=require('node:path');
 const {Store}=require('../src/store.cjs'),{Hub}=require('../src/hub.cjs'),{Codex}=require('../src/codex.cjs'),{Claude}=require('../src/claude.cjs'),{PeerHttp}=require('../src/mcp-http.cjs');
 const [pa='gpt',pb='gpt']=process.argv.slice(2);
-const dir=fs.mkdtempSync(path.join(os.tmpdir(),'trilume-test-')); const cwd=path.join(dir,'work');
+const dir=fs.mkdtempSync(path.join(os.tmpdir(),'uniroof-test-')); const cwd=path.join(dir,'work');
 const M={gpt:{model:'gpt-6-luna',effort:'low'},claude:{model:'haiku'}};
 (async()=>{
  const hub=new Hub(new Store(dir)); const peer=new PeerHttp(hub); await peer.start();

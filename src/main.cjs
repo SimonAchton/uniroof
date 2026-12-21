@@ -1,23 +1,28 @@
 'use strict';
 const { app, BrowserWindow, ipcMain, dialog, shell, Notification, nativeTheme, Menu } = require('electron');
 const path = require('node:path'); const fs = require('node:fs'); const { execFile } = require('node:child_process'); const os = require('node:os'); const { pathToFileURL } = require('node:url');
-// The app was called Switchboard until 21 Dec 2026: its folders keep being used until ones with the new name exist, so no chat loses its path.
+// The app was called Switchboard until 21 Dec 2026 (briefly Trilume): its folders keep being used until ones with the new name exist, so no chat loses its path.
 const prefer = (now, was) => fs.existsSync(now) || !fs.existsSync(was) ? now : was;
-const DATA = process.env.TRILUME_DATA || prefer(path.join(os.homedir(), '.trilume'), path.join(os.homedir(), '.switchboard'));
-app.setPath('userData', path.join(DATA, 'window')); app.setAppUserModelId('Trilume');
-const { Store } = require('./store.cjs'); const { Hub, NAMES, uid } = require('./hub.cjs'); const { Claude } = require('./claude.cjs'); const { Codex } = require('./codex.cjs'); const { PeerHttp } = require('./mcp-http.cjs'); const { Acp } = require('./acp.cjs'); const agentKit = require('./agents.cjs'); const { Accounts } = require('./accounts.cjs'); const { Router } = require('./router.cjs'); const { Terminals } = require('./panes/terminal.cjs'); const { Browser } = require('./panes/browser.cjs'); const files = require('./panes/files.cjs');
+const DATA = process.env.UNIROOF_DATA || prefer(path.join(os.homedir(), '.uniroof'), path.join(os.homedir(), '.switchboard'));
+app.setPath('userData', path.join(DATA, 'window')); app.setAppUserModelId('Uniroof');
+const { search, Index } = require('./search.cjs'); const brief = require('./brief.cjs'); const copies = require('./copies.cjs'); const { instructions } = require('./peer-tools.cjs'); const { Store } = require('./store.cjs'); const { Hub, NAMES, uid } = require('./hub.cjs'); const { Claude } = require('./claude.cjs'); const { Codex } = require('./codex.cjs'); const { PeerHttp } = require('./mcp-http.cjs'); const { Acp } = require('./acp.cjs'); const agentKit = require('./agents.cjs'); const { Accounts } = require('./accounts.cjs'); const { Router } = require('./router.cjs'); const { Terminals } = require('./panes/terminal.cjs'); const { Browser } = require('./panes/browser.cjs'); const files = require('./panes/files.cjs');
 
 let win, hub, peer;
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
   app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
-  app.whenReady().then(start).catch(e => { dialog.showErrorBox('Trilume could not start', e.stack || e.message); app.quit(); });
+  app.whenReady().then(start).catch(e => { dialog.showErrorBox('Uniroof could not start', e.stack || e.message); app.quit(); });
 }
 
+let index;
+// Turns of a chat wait while its folder is being set up or put back.
+const hold = (id, work) => { const p = work.catch(() => {}).finally(() => hub.ready.delete(id)); hub.ready.set(id, p); };
+const commandsFor = root => ({ setup: '', cleanup: '', ...hub.store.data.settings.copies?.[root.toLowerCase()] });
 async function start() {
-  hub = new Hub(new Store(DATA)); peer = new PeerHttp(hub); await peer.start();
+  hub = new Hub(new Store(DATA)); hub.ready = new Map(); peer = new PeerHttp(hub); await peer.start(); index = new Index(path.join(DATA, 'search'), process.env.UNIROOF_HISTORY); if (!process.env.UNIROOF_DATA) setTimeout(() => index.update().catch(() => {}), 8000); // builds quietly after start-up
   const own = path.join(DATA, 'accounts'); hub.providers = { claude: new Accounts(hub, 'claude', own, a => new Claude(hub, DATA, a)), gpt: new Accounts(hub, 'gpt', own, a => new Codex(hub, peer, a)) };
   Accounts.tidy(own, hub.providers); hub.router = new Router(hub); for (const a of agentKit.catalogue(hub.store.data.settings)) addAgent(a);
+  instructions.extra = c => { const p = c.projectId && hub.projects.find(x => x.id === c.projectId); return p?.brief && brief.state(p.cwd) ? brief.guide(p.name, path.join(p.cwd, brief.DIR), c.role === 'manager') : ''; };
   hub.terminals = new Terminals(hub); hub.browser = new Browser(hub, () => win); hub.on('closed', id => { hub.terminals.closeOwner(id); hub.browser.close(id); });
   nativeTheme.themeSource = hub.store.data.settings.theme || 'system';
   hub.on('event', e => { if (win && !win.isDestroyed()) win.webContents.send('event', e); });
@@ -25,7 +30,7 @@ async function start() {
   hub.on('turn-end', (c, r) => { if (!r.stopped) notify(c, r.error ? 'Something went wrong' : 'Finished'); });
   Menu.setApplicationMenu(Menu.buildFromTemplate([{ role: 'editMenu' }, { label: 'View', submenu: [{ role: 'reload' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { role: 'resetZoom' }, { role: 'togglefullscreen' }, { role: 'toggleDevTools' }] }]));
   const b = hub.store.data.settings.bounds || { width: 1280, height: 860 };
-  win = new BrowserWindow({ ...b, minWidth: 720, minHeight: 480, title: 'Trilume', autoHideMenuBar: true, titleBarStyle: 'hidden', titleBarOverlay: overlay(), icon: path.join(__dirname, '..', 'ui', 'icon.ico'),
+  win = new BrowserWindow({ ...b, minWidth: 720, minHeight: 480, title: 'Uniroof', autoHideMenuBar: true, titleBarStyle: 'hidden', titleBarOverlay: overlay(), icon: path.join(__dirname, '..', 'ui', 'icon.ico'),
     backgroundColor: overlay().color, webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false } });
   nativeTheme.on('updated', () => { win.setTitleBarOverlay(overlay()); win.setBackgroundColor(overlay().color); });
   const page = pathToFileURL(path.join(__dirname, '..', 'ui', 'index.html')).href;
@@ -55,7 +60,7 @@ function notify(c, body) {
   if (!win || c.parent || win.isFocused() || !Notification.isSupported()) return;
   const n = new Notification({ title: c.title, body: `${NAMES[c.provider]}: ${body}` }); n.on('click', () => { win.show(); win.focus(); win.webContents.send('event', { type: 'open', id: c.id }); }); n.show();
 }
-const folder = () => prefer(path.join(app.getPath('documents'), 'Trilume'), path.join(app.getPath('documents'), 'Switchboard')); const mode = () => ({ mode: hub.store.data.settings.mode || 'ask' });
+const folder = () => prefer(path.join(app.getPath('documents'), 'Uniroof'), path.join(app.getPath('documents'), 'Switchboard')); const mode = () => ({ mode: hub.store.data.settings.mode || 'ask' });
 // Every agent the user could pick gets a provider; none starts a program before a chat uses it.
 function addAgent(a) {
   const seen = hub.store.data.settings.agentModels ||= {}; NAMES[a.id] = a.name; if (hub.providers[a.id]) { Object.assign(hub.providers[a.id].def, a); hub.providers[a.id].name = a.name; return; }
@@ -71,7 +76,7 @@ const API = {
   commands: id => hub.commands(id), compact: id => hub.compact(id), branch: (id, item) => hub.branch(id, item), refreshUsage: p => provider(p).refreshUsage(),
   terms: o => hub.terminals.list(o), termOpen: (o, c, r) => hub.terminals.open(o, place(o), c, r), termReplay: id => hub.terminals.replay(id), termWrite: (id, d) => hub.terminals.write(id, d), termSize: (id, c, r) => hub.terminals.resize(id, c, r), termClose: id => hub.terminals.close(id),
   webState: o => hub.browser.state(o), webGo: (o, what, url) => { place(o); return hub.browser.go(o, what, url); }, webPlace: (o, b) => { const z = win.webContents.getZoomFactor(); hub.browser.place(o, b && { x: b.x * z, y: b.y * z, width: b.width * z, height: b.height * z }); }, webPicture: o => hub.browser.picture(o), webFile: (o, rel) => hub.browser.openFile(o, files.inside(place(o), rel)),
-  dir: (o, rel) => files.dir(place(o), rel), readFile: (o, rel) => files.read(place(o), rel), findFile: (o, q) => files.find(place(o), q), changes: o => files.changes(place(o)),
+  dir: (o, rel) => files.dir(place(o), rel), readFile: (o, rel) => files.read(place(o), rel), findFile: (o, q) => files.find(place(o), q), changes: o => files.changes(place(o)), undoChange: (o, rel, state, hunk) => files.undo(place(o), rel, state, hunk, f => shell.trashItem(f)),
   openFile: async (o, rel) => { const f = files.inside(place(o), rel); if (/\.(exe|bat|cmd|com|msi|ps1|vbs|js|jse|wsf|scr|lnk|reg|hta)$/i.test(f)) shell.showItemInFolder(f); else { const e = await shell.openPath(f); if (e) throw new Error(e); } }, showFile: (o, rel) => shell.showItemInFolder(files.inside(place(o), rel)),
   agents: () => agentList(),
   setAgent: (id, on) => { const s = hub.store.data.settings.agents; s.on = s.on.filter(x => x !== id); if (on) { if (!agentList().some(a => a.id === id)) throw new Error('Unknown agent.'); s.on.push(id); } return toldAgents(); },
@@ -91,10 +96,30 @@ const API = {
   create: o => hub.view(hub.create({ ...mode(), ai: o.ai, projectId: o.projectId, cwd: o.projectId ? hub.project(o.projectId).cwd : folder() })),
   separate: async id => {
     const c = hub.chat(id); if (c.session || c.busy || hub.items(id).length) throw new Error('Only a chat that has not started yet can move to its own copy.');
-    const r = await files.separate(c.cwd, path.join(DATA, 'worktrees'), c.id); hub.terminals.closeOwner(id); c.copyOf = c.cwd; c.cwd = r.cwd; c.branch = r.branch; hub.changed(c); return hub.view(c);
+    const r = await files.separate(c.cwd, path.join(DATA, 'worktrees'), c.id); hub.terminals.closeOwner(id); c.copyOf = c.cwd; c.cwd = r.cwd; c.branch = r.branch; hub.changed(c);
+    const { setup } = commandsFor(await copies.root(c.copyOf));
+    if (setup) { hub.put(id, { kind: 'note', text: `Setting up the copy: ${setup}. Messages wait until it is ready.` }); hold(id, copies.run(setup, c.cwd, { UNIROOF_SOURCE: c.copyOf, UNIROOF_COPY: c.cwd }).then(r => { if (hub.chats.includes(c)) hub.put(id, { kind: 'note', text: r.ok ? 'The copy is ready.' : 'The setup command failed. The copy is there, but may be incomplete. ' + r.out.slice(-600) }); })); }
+    return hub.view(c);
+  },
+  copyCommands: async cwd => { const root = await copies.root(cwd).catch(() => { throw new Error('This folder is not a git project.'); }); return { root, ...commandsFor(root) }; },
+  setCopyCommands: (root, o) => { const s = hub.store.data.settings; s.copies = { ...s.copies, [root.toLowerCase()]: { setup: o.setup || '', cleanup: o.cleanup || '' } }; hub.store.save(); },
+  copyState: id => { const c = hub.chat(id); if (!c.copyOf) throw new Error('This chat has no separate copy.'); return copies.state(c, path.join(DATA, 'worktrees')); },
+  // Takes the copy and its branch away; every chat that worked in it goes on in the original folder.
+  removeCopy: async (id, seen) => {
+    const c = hub.chat(id); if (!c.copyOf) throw new Error('This chat has no separate copy.'); const base = path.join(DATA, 'worktrees'); const was = c.cwd;
+    const all = hub.chats.filter(x => x.cwd === was); if (all.some(x => hub.state(x.id).busy || hub.ready.has(x.id))) throw new Error('A chat is still working in this copy. Stop it first.');
+    const work = (async () => {
+      for (const x of all) { hub.terminals.closeOwner(x.id); if (x.provider) await hub.providers[x.provider].close?.(x, true); } // true: the AI's program lets go of the folder too
+      const s = await copies.remove(c, base, seen, commandsFor(await copies.root(c.copyOf)).cleanup); const back = c.copyOf, branch = c.branch;
+      for (const x of all) {
+        Object.assign(x, { cwd: back, copyOf: null, branch: null, session: null, forkFrom: null, parked: {}, carry: !!hub.items(x.id).length }); // a session belongs to its folder, so the next turn starts a new one that reads the conversation
+        hub.put(x.id, { kind: 'note', text: `The separate copy and its branch ${branch} were removed. This chat now works in ${back}.${s.ahead ? ` The branch ended at commit ${s.tip.slice(0, 10)}.` : ''}` }); hub.changed(x);
+      }
+    })();
+    for (const x of all) hold(x.id, work); await work; return hub.view(c);
   },
   again: id => hub.again(id), sync: id => hub.sync(id),
-  createProject: o => hub.createProject({ name: o.name, cwd: o.cwd || folder() }), updateProject: (id, p) => hub.updateProject(id, p), removeProject: id => hub.removeProject(id), setManager: (id, on) => hub.setManager(id, on, mode()),
+  createProject: o => hub.createProject({ name: o.name, cwd: o.cwd || folder() }), updateProject: (id, p) => hub.updateProject(id, p), addBrief: id => { const p = hub.project(id); brief.add(p.cwd, p.name); hub.updateProject(id, { brief: true }); return brief.state(p.cwd); }, brief: id => { const p = hub.project(id); return p.brief ? brief.state(p.cwd) : null; }, removeProject: id => hub.removeProject(id), setManager: (id, on) => hub.setManager(id, on, mode()),
   feed: id => hub.feed(id), sendProject: (id, text, files, to) => hub.sendProject(id, text, files, to, mode()), stopProject: id => hub.stopProject(id),
   update: (id, patch) => hub.update(id, patch), remove: id => hub.remove(id), send: (id, text, files) => hub.sendUser(id, text, files), stop: id => hub.stop(id),
   settle: (id, ask, answer) => hub.settle(id, ask, answer),
@@ -106,13 +131,20 @@ const API = {
     await Promise.all(Object.entries(hub.providers).map(async ([k, p]) => { try { out.rows.push(...(await p.history(400)).filter(h => !used.has(h.id))); } catch (e) { out.errors.push(`${NAMES[k]}: ${e.message}`); } }));
     out.rows.sort((a, b) => b.updatedAt - a.updatedAt); return out;
   },
-  readHistory: h => provider(h.provider).readHistory(h),
+  readHistory: h => provider(h.provider).readHistory(h), search: (q, where) => search(hub, index, q, where),
   // link: continue the original conversation itself. Otherwise a copy is made on the first message and the original stays as it is.
   bringIn: async (h, link, projectId) => {
     if (projectId) hub.project(projectId); const items = (await provider(h.provider).readHistory(h)).map(i => ({ ...i, old: true }));
     const c = hub.create({ ...mode(), provider: h.provider, ai: h.provider, title: h.title.replace(/\s+/g, ' ').slice(0, 80), cwd: h.cwd, projectId, linked: link, ...(link ? { session: h.id } : { forkFrom: h.id }),
       items: [...items, { kind: 'note', old: true, text: link ? 'Linked to the original chat. New messages are added to it in the other app too.' : 'Imported as a copy. The original chat is unchanged.' }] });
     c.syncedAt = Date.now(); c.updatedAt = h.updatedAt || c.updatedAt; hub.changed(c); return hub.view(c);
+  },
+  // A new chat from an earlier Claude Code or Codex chat, with everything up to and including one reply. The original stays as it is.
+  branchEarlier: async (h, at, text) => {
+    const all = await provider(h.provider).readHistory(h); if (!all[at] || all[at].text !== text) throw new Error('That reply is no longer in the chat. Open it again and retry.');
+    const title = h.title.replace(/\s+/g, ' ').slice(0, 60); const c = hub.create({ ...mode(), ai: h.provider, title: title + ' (branch)', cwd: h.cwd,
+      items: [...all.slice(0, at + 1).map(i => ({ ...i, old: true })), { kind: 'note', old: true, text: `Branched from "${title}" in ${NAMES[h.provider]}. The original is unchanged.` }] });
+    c.carry = true; hub.changed(c); return hub.view(c);
   },
   pickFolder: async () => (await dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory'] })).filePaths[0] || null,
   pickFiles: async () => (await dialog.showOpenDialog(win, { properties: ['openFile', 'multiSelections'] })).filePaths.map(p => ({ path: p, name: path.basename(p) })),

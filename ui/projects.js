@@ -14,9 +14,16 @@ function drawProjectHead() {
   const p = project(); const all = members(p.id); const boss = all.find(c => c.role === 'manager'); const busy = everyone(p.id).some(c => c.busy);
   $('head').className = 'any'; $('head').replaceChildren(...some([
     el('h1', { title: p.name }, p.name), el('span.where', { title: p.cwd }, '\u200e' + p.cwd),
-    el('span.grow'), busy ? el('button.btn', { onclick: () => call('stopProject', p.id) }, 'Stop all') : null, el('button.btn', { onclick: () => addChats(p) }, 'Add chats'), iconBtn('ellipsis', 'Project options', e => projectMenu(e, p))]));
+    el('span.grow'), p.brief ? briefChip(p) : null, busy ? el('button.btn', { onclick: () => call('stopProject', p.id) }, 'Stop all') : null, el('button.btn', { onclick: () => addChats(p) }, 'Add chats'), iconBtn('ellipsis', 'Project options', e => projectMenu(e, p))]));
   $('members').replaceChildren(...all.map(c => el('button', { onclick: () => open(c.id), title: [`Open ${c.title}`, STATES[stateOf(c)]].filter(Boolean).join(' · ') }, dot(c), c.title)),
     el('label.switch', { title: 'A chat that splits up your requests, hands the parts to the other chats and helpers, and reports back to you.' }, 'Project manager', el('input', { type: 'checkbox', role: 'switch', checked: !!boss, onchange: () => call('setManager', p.id, !boss) })));
+}
+// How far the project is, from the ticked boxes in its brief's PROGRESS.md. Read again at most every few seconds.
+const briefs = new Map();
+function briefChip(p) {
+  const b = el('button.brief', { title: 'Project brief: plan, progress, to-dos and memory. Click to open its folder.' }); const show = s => { if (!s) return b.replaceChildren(); b.onclick = () => call('openFolder', s.dir); b.replaceChildren(el('span.bar', {}, el('i', { style: `width:${s.total ? Math.round(100 * s.done / s.total) : 0}%` })), s.total ? `${s.done} of ${s.total} done` : 'Brief'); };
+  const c = briefs.get(p.id); if (c) show(c.s); if (!c || Date.now() - c.t > 4000) { briefs.set(p.id, { s: c?.s, t: Date.now() }); api.call('brief', p.id).then(s => { briefs.set(p.id, { s, t: Date.now() }); show(s); }, () => {}); }
+  return b;
 }
 function projectHello(p) {
   return el('div.hello', {}, el('h2', {}, p.name), el('p', {}, 'Write what you need and it goes to the chat that fits, or to a new one. Pick a chat under "To" to message it directly.'), el('div.go', {}, el('button.btn', { onclick: () => addChats(p) }, 'Add chats you already have')));
@@ -49,6 +56,7 @@ function projectMenu(e, p) {
   e.preventDefault(); const at = e.currentTarget;
   menu(at, [
     { name: 'New chat in this project', run: () => create(p.id) }, { name: 'Add chats you already have', run: () => addChats(p) },
+    p.brief ? { name: 'Open project brief', run: () => api.call('brief', p.id).then(s => s && call('openFolder', s.dir)) } : { name: 'Add project brief', note: 'Plan, progress, to-dos, memory', run: async () => { await call('addBrief', p.id); briefs.delete(p.id); if (P.side) drawSide(); } },
     { name: 'Rename', run: () => dialogBox('Rename project', '', p.name, 'Rename', v => v && call('updateProject', p.id, { name: v })) }, { name: 'Open project folder', run: () => call('openFolder', p.cwd) },
     ...['claude', 'gpt'].filter(many).map(ai => { const pin = accs(ai).find(a => a.id === p.accounts?.[ai])?.id; const set = id => call('updateProject', p.id, { accounts: { ...p.accounts, [ai]: id } });
       return { name: `${NAMES[ai]} account`, note: pin ? accName(ai, pin) : 'Same as everywhere', run: () => menu(at, [{ head: `${NAMES[ai]} account for this project` }, { name: 'Same as everywhere', on: !pin, run: () => set(null) }, ...accs(ai).map(a => ({ name: accName(ai, a.id), on: a.id === pin, run: () => set(a.id) }))]) }; }),
@@ -77,7 +85,7 @@ async function addChats(p) {
   const row = h => el(`label.opt.${h.provider || 'any'}`, { title: h.cwd || '' }, el('input', { type: 'checkbox', checked: picked.has(h.id), onchange: e => { if (e.target.checked) picked.set(h.id, h); else picked.delete(h.id); count(); } }), el('i'), el('span.name', {}, h.title), el('small', {}, (h.cwd || '').split(/[\\/]/).filter(Boolean).pop() || ''));
   function draw() {
     const q = find.value.trim().toLowerCase(); const hit = h => !q || h.title.toLowerCase().includes(q) || (h.cwd || '').toLowerCase().includes(q); const out = []; const part = (t, l) => { if (l.length) out.push(el('h2', {}, t), ...l.slice(0, 150).map(row)); };
-    part('In Trilume', [...S.chats.values()].filter(c => !c.projectId && !c.parent && !c.archived && (c.session || c.forkFrom)).filter(hit).map(c => ({ ...c, here: true })));
+    part('In Uniroof', [...S.chats.values()].filter(c => !c.projectId && !c.parent && !c.archived && (c.session || c.forkFrom)).filter(hit).map(c => ({ ...c, here: true })));
     if (!rows) out.push(el('p.empty', {}, 'Looking for your Claude Code and Codex chats…')); else { const l = rows.filter(hit); part('From the project folder', l.filter(same)); part('Other folders', l.filter(h => !same(h))); if (!out.length) out.push(el('p.empty', {}, 'Nothing found.')); }
     list.replaceChildren(...out);
   }

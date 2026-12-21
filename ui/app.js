@@ -43,14 +43,14 @@ function when(t) {
   return t >= d ? 'Today' : t >= d - day ? 'Yesterday' : t >= d - 7 * day ? 'Last 7 days' : t >= d - 30 * day ? 'Last 30 days' : 'Older';
 }
 function drawList() {
-  const q = $('search').value.trim().toLowerCase(); const box = $('list'); const top = box.scrollTop; const out = []; let head = '';
+  const q = $('search').value.trim().toLowerCase(); find(q); const hit = S.found?.q === q && S.found.where === S.tab ? S.found : null; const snip = new Map((hit?.chats || []).map(x => [x.id, x.snippet])); const box = $('list'); const top = box.scrollTop; const out = []; let head = '';
   const section = t => { if (t !== head) { head = t; out.push(el('h2', {}, t)); } };
   $('tabChats').ariaSelected = String(S.tab === 'chats'); $('tabEarlier').ariaSelected = String(S.tab === 'earlier');
   const more = (name, run) => el('button.more', { 'aria-label': `Options for ${name}`, onclick: run }, icon('ellipsis'));
   const row = (c, child) => el(`div.row.${who(c)}${child ? '.child' : ''}${c.id === S.cur ? '.on' : ''}${c.unread && c.id !== S.cur ? '.unread' : ''}`, { 'data-k': c.id, 'data-s': stateOf(c), oncontextmenu: e => chatMenu(e, c) },
-    el('button.open', { onclick: () => open(c.id), title: [c.title, STATES[stateOf(c)], NAMES[c.provider]].filter(Boolean).join(' · ') }, dot(c), el('span.name', {}, c.title), c.archived ? el('span.tag', {}, 'Archived') : c.parent ? el('span.tag', {}, 'Helper') : null),
+    el('button.open', { onclick: () => open(c.id), title: [c.title, STATES[stateOf(c)], NAMES[c.provider]].filter(Boolean).join(' · ') }, dot(c), el('span.name', {}, c.title), c.archived ? el('span.tag', {}, 'Archived') : c.parent ? el('span.tag', {}, 'Helper') : null, snip.has(c.id) && !c.title.toLowerCase().includes(q) ? el('span.snip', {}, snip.get(c.id)) : null),
     more(c.title, e => chatMenu(e, c)));
-  const shown = c => (!c.parent || c.busy || c.waiting || c.id === S.cur) && (q ? c.title.toLowerCase().includes(q) : !c.archived);
+  const shown = c => (!c.parent || c.busy || c.waiting || c.id === S.cur) && (q ? c.title.toLowerCase().includes(q) || snip.has(c.id) : !c.archived);
   if (S.tab === 'chats') {
     for (const p of [...S.projects.values()].sort((a, b) => a.name.localeCompare(b.name))) {
       const kids = everyone(p.id).filter(shown).sort((a, b) => (b.role === 'manager') - (a.role === 'manager') || b.updatedAt - a.updatedAt); if (q && !kids.length && !p.name.toLowerCase().includes(q)) continue;
@@ -62,14 +62,22 @@ function drawList() {
     }
     const all = [...S.chats.values()].filter(c => !S.projects.has(c.projectId) && shown(c)).sort((a, b) => (b.pinned || 0) - (a.pinned || 0) || b.updatedAt - a.updatedAt);
     for (const c of all) { section(c.pinned ? 'Pinned' : when(c.updatedAt)); out.push(row(c)); }
-    if (!out.length) out.push(el('p.empty', {}, q ? 'No chat has that in its title.' : 'Your chats will be listed here.'));
+    if (!out.length) out.push(el('p.empty', {}, !q ? 'Your chats will be listed here.' : q.length < 3 || hit ? 'No chat has that in it.' : 'Searching inside chats…'));
   } else if (!S.earlier) out.push(el('p.empty', {}, 'Looking for your Claude Code and Codex chats…'));
   else {
-    const rows = S.earlier.rows.filter(h => !q || h.title.toLowerCase().includes(q) || (h.cwd || '').toLowerCase().includes(q)); for (const e of S.earlier.errors) out.push(el('p.empty', {}, e));
-    for (const h of rows) { section(when(h.updatedAt)); out.push(el(`div.row${S.preview?.id === h.id ? '.on' : ''}`, {}, el(`button.open.${h.provider}`, { onclick: () => preview(h), title: `${NAMES[h.provider]} · ${h.title}\n${h.cwd || ''}` }, el('i'), el('span.name', {}, h.title)))); }
-    if (!rows.length) out.push(el('p.empty', {}, 'Nothing found.'));
+    const inside = new Map((hit?.earlier || []).map(h => [h.id, h])); const rows = S.earlier.rows.filter(h => !q || h.title.toLowerCase().includes(q) || (h.cwd || '').toLowerCase().includes(q) || inside.has(h.id));
+    const known = new Set(rows.map(h => h.id)); rows.push(...[...inside.values()].filter(h => !known.has(h.id))); rows.sort((a, b) => b.updatedAt - a.updatedAt); for (const e of S.earlier.errors) out.push(el('p.empty', {}, e));
+    if (hit?.building) out.push(el('p.empty', {}, `Still reading earlier chats for search (${hit.done} of ${hit.total}), so some may be missing.`));
+    for (const h of rows) { const s = inside.get(h.id)?.snippet; section(when(h.updatedAt)); out.push(el(`div.row${S.preview?.id === h.id ? '.on' : ''}`, {}, el(`button.open.${h.provider}`, { onclick: () => preview(h), title: `${NAMES[h.provider]} · ${h.title}\n${h.cwd || ''}` }, el('i'), el('span.name', {}, h.title), s && s !== h.title && !h.title.toLowerCase().includes(q) ? el('span.snip', {}, s) : null))); }
+    if (!rows.length) out.push(el('p.empty', {}, q.length >= 3 && !hit ? 'Searching inside chats…' : 'Nothing found.'));
   }
   glide(box, S.tab + '|' + q, () => { box.replaceChildren(...out); box.scrollTop = top; });
+}
+// Words typed in the search box are also looked for inside the chats, after a short pause.
+let finding, findingKey;
+function find(q) {
+  const where = S.tab; const k = where + '|' + q; if (q.length < 3 || (S.found?.q === q && S.found.where === where) || findingKey === k) return; clearTimeout(finding); findingKey = k;
+  finding = setTimeout(async () => { const r = await api.call('search', q, where).catch(() => null); if (findingKey === k) findingKey = null; if (r && $('search').value.trim().toLowerCase() === q && S.tab === where) { S.found = { q, where, ...r }; drawList(); if (r.building) setTimeout(() => { if (S.found?.q === q) { S.found = null; drawList(); } }, 4000); } }, 280);
 }
 async function refresh(p) {
   S.accounts[p] = await api.call('accounts', p).catch(() => []); const on = inUse(p); S.status[p] = await api.call('status', p).catch(e => ({ signedIn: false, error: e.message })); S.looks[p][on] = { ...S.looks[p][on], ...S.status[p] }; S.usage[p] = S.looks[p][on].usage || S.accounts[p].find(a => a.active)?.usage; drawUsage(); if (S.status[p].signedIn) api.call('refreshUsage', p).catch(() => {}); api.call('models', p).then(m => { S.models[p] = m; if (chat()) drawBar(); }).catch(() => {});
@@ -97,15 +105,28 @@ function chatMenu(e, c) {
   e.preventDefault(); const at = e.currentTarget; const move = { name: c.projectId ? 'Move to another project' : 'Move to a project', run: () => menu(at, [c.projectId ? { name: 'No project', run: () => call('update', c.id, { projectId: null }) } : null, ...[...S.projects.values()].filter(p => p.id !== c.projectId).map(p => ({ name: p.name, run: () => call('update', c.id, { projectId: p.id }) }))]) };
   menu(at, [
     { name: 'Rename', run: () => rename(c) }, { name: c.pinned ? 'Unpin' : 'Pin to top', run: () => call('update', c.id, { pinned: !c.pinned }) },
-    !c.parent && c.role !== 'manager' && (c.projectId || S.projects.size) ? move : null, { name: 'Open chat folder', run: () => call('openFolder', c.cwd) }, !c.session && !c.busy && !c.copyOf && !(c.id === S.cur && S.items.length) ? { name: 'Work in a separate copy', note: 'Own git branch and folder, so chats do not write over each other', run: () => call('separate', c.id) } : null, { name: c.archived ? 'Move back to chats' : 'Archive', run: () => call('update', c.id, { archived: !c.archived }) },
-    { name: 'Delete…', bad: true, run: () => dialogBox(`Delete "${c.title}"?`, c.linked ? 'This removes it from Trilume only. The original in the other app stays.' : 'This removes the chat from Trilume for good.' + (c.copyOf ? ` Its separate copy of the folder and the branch ${c.branch} stay.` : ''), null, 'Delete', () => call('remove', c.id)) },
+    !c.parent && c.role !== 'manager' && (c.projectId || S.projects.size) ? move : null, { name: 'Open chat folder', run: () => call('openFolder', c.cwd) }, !c.session && !c.busy && !c.copyOf && !(c.id === S.cur && S.items.length) ? { name: 'Work in a separate copy', note: 'Own git branch and folder, so chats do not write over each other', run: () => call('separate', c.id) } : null, c.copyOf ? { name: 'Remove separate copy…', run: () => dropCopy(c) } : null, !c.copyOf && (c.session || c.busy) ? null : { name: 'Separate copy commands…', note: 'Run when a copy is made or removed', run: () => copyCommands(c.copyOf || c.cwd) }, { name: c.archived ? 'Move back to chats' : 'Archive', run: () => call('update', c.id, { archived: !c.archived }) },
+    { name: 'Delete…', bad: true, run: () => dialogBox(`Delete "${c.title}"?`, c.linked ? 'This removes it from Uniroof only. The original in the other app stays.' : 'This removes the chat from Uniroof for good.' + (c.copyOf ? ` Its separate copy of the folder and the branch ${c.branch} stay.` : ''), null, 'Delete', () => call('remove', c.id)) },
   ]);
 }
 function sheet(d) { d.addEventListener('close', () => { covering(); setTimeout(() => d.remove(), 260); }); document.body.append(d); d.showModal(); covering(); return d; }
 function dialogBox(title, text, value, action, done) {
   const input = value === null ? null : el('input', { type: 'text', value, 'aria-label': title });
   const d = sheet(el('dialog.card', {}, el('h3', {}, title), text ? el('p', {}, text) : null, el('form', { method: 'dialog', onsubmit: () => done(input?.value.trim()) }, input, el('div.go', {}, el('button.btn.main', { type: 'submit' }, action), el('button.btn', { type: 'button', onclick: () => d.close() }, 'Cancel')))));
-  input?.select();
+  input?.select(); return d;
+}
+// Removing a copy says what would be lost; when something would be, it asks a second time.
+async function dropCopy(c) {
+  const s = await call('copyState', c.id); const n = (k, w) => `${k} ${w}${k === 1 ? '' : 's'}`; const lost = [s.dirty && n(s.dirty, 'uncommitted file'), s.ahead && `${n(s.ahead, 'commit')} not on any other branch`].filter(Boolean).join(' and ');
+  const go = () => call('removeCopy', c.id, { dirty: s.dirty, ahead: s.ahead, tip: s.tip }).then(() => { if (P.side) setSide(P.side); });
+  dialogBox('Remove the separate copy?', `${lost ? `The copy still has ${lost}.` : 'Everything in it is committed and also on another branch.'} The copy's folder, with any files git ignores, and the branch ${c.branch} are deleted. This chat goes on in ${c.copyOf}.`, null, lost ? 'Continue' : 'Remove copy',
+    () => lost ? setTimeout(() => dialogBox('Delete work that exists nowhere else?', `${lost[0].toUpperCase() + lost.slice(1)} will be deleted for good. This cannot be undone.`, null, 'Delete it', go).querySelector('button[type=button]').focus(), 280) : go());
+}
+async function copyCommands(cwd) {
+  const s = await call('copyCommands', cwd); const field = (k, name, hint) => el('label.field', {}, name, el('input', { type: 'text', value: s[k], placeholder: hint, spellcheck: false, 'data-k': k }));
+  const setup = field('setup', 'After making a copy', 'npm install'), cleanup = field('cleanup', 'Before removing a copy', 'Nothing'); const v = l => l.querySelector('input').value.trim();
+  const d = sheet(el('dialog.card', {}, el('h3', {}, 'Separate copy commands'), el('p', {}, `For ${s.root}. They run in the copy, in Windows' command prompt. Only you can set them here; a project can never bring its own.`),
+    el('form', { method: 'dialog', onsubmit: () => call('setCopyCommands', s.root, { setup: v(setup), cleanup: v(cleanup) }) }, setup, cleanup, el('div.go', {}, el('button.btn.main', { type: 'submit' }, 'Save'), el('button.btn', { type: 'button', onclick: () => d.close() }, 'Cancel')))));
 }
 const rename = c => dialogBox('Rename chat', '', c.title, 'Rename', v => v && call('update', c.id, { title: v }));
 
@@ -120,7 +141,7 @@ function draw(item) {
   if (item.kind === 'assistant') {
     const m = markdown(item.text || ''); const r = item.run; const mine = !inProject && !S.preview && chat(); const last = mine && !mine.busy && item.id === lastFinal()?.id;
     return el('div.reply', {}, inProject ? speaker(item) : null, m, item.live ? null : el(`div.acts${item.final ? '' : '.float'}`, {}, iconBtn('copy', 'Copy', e => copy(item.text, e.currentTarget)),
-      item.final && mine && !item.old ? iconBtn('split', 'Branch: continue from here in a new chat', async () => { const n = await call('branch', S.cur, item.id); S.chats.set(n.id, n); open(n.id); }) : null,
+      S.preview || (item.final && mine) ? iconBtn('split', 'Branch: continue from here in a new chat', async () => { const h = S.preview; const n = h ? await call('branchEarlier', h, S.items.indexOf(item), item.text) : await call('branch', S.cur, item.id); S.chats.set(n.id, n); if (h) { S.tab = 'chats'; S.earlier = null; } open(n.id); }) : null,
       last && r?.why ? el('button', { title: 'Asks the same thing again with a stronger model or more thinking', onclick: () => call('again', S.cur) }, icon('circle-arrow-up'), 'Try a stronger model') : null, r && item.final ? el('span', {}, [r.name || NAMES[r.provider], r.effort && `${r.effort} thinking`, r.why].filter(Boolean).join(' · ')) : null));
   }
   if (item.kind === 'peer' || item.kind === 'sent') { // one line until opened
@@ -165,7 +186,7 @@ function place(item, fresh) { // add at the end; neighbouring steps share one fo
 }
 function drawLog() {
   nodes.clear(); const log = $('log'); log.replaceChildren(); const c = S.preview || chat();
-  if (!c && !S.proj) { log.append(el('div.hello', {}, el('h2', {}, 'What do you need?'), el('p', {}, 'Start a chat and Trilume picks Claude or GPT for you, or make a project to keep several chats together.'), el('div.go', {}, el('button.btn.main', { onclick: () => create() }, 'New chat'), el('button.btn', { onclick: newProject }, 'New project')))); return; }
+  if (!c && !S.proj) { log.append(el('div.hello', {}, el('h2', {}, 'What do you need?'), el('p', {}, 'Start a chat and Uniroof picks Claude or GPT for you, or make a project to keep several chats together.'), el('div.go', {}, el('button.btn.main', { onclick: () => create() }, 'New chat'), el('button.btn', { onclick: newProject }, 'New project')))); return; }
   const skip = Math.max(0, S.items.length - S.shown);
   if (skip) log.append(el('button.fold', { onclick: () => { const s = $('scroll'); const from = s.scrollHeight - s.scrollTop; S.shown += 300; drawLog(); s.scrollTop = s.scrollHeight - from; } }, `Show earlier messages (${skip})`));
   for (const i of S.items.slice(skip)) place(i);

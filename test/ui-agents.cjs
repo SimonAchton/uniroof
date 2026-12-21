@@ -10,7 +10,7 @@ require('./window.cjs')('agents', async t => { const { w, js, shot, check, until
   check('asks permission', await until(`S.items.some(i=>i.kind==='ask'&&i.state==='open')`)); check('card names the agent', await js(`return document.querySelector('#log .card h3')?.textContent.includes('Fake agent wants to Write notes.txt')`));
   await shot('a1-permission'); await js(`[...document.querySelectorAll('#log .card button')].find(b=>b.textContent==='Allow once').click()`);
   check('answered', await until(`!chat().busy && S.items.some(i=>i.final)`)); const ans = () => js(`return S.items.filter(i=>i.final).at(-1)?.text||''`); let s = await ans(); log('   answer:', s);
-  check('got permission', /Permission ok\./.test(s)); check('chat-to-chat tools reached it', /Tools: trilume/.test(s)); check('first message carries the guide', /with guide/.test(s));
+  check('got permission', /Permission ok\./.test(s)); check('chat-to-chat tools reached it', /Tools: uniroof/.test(s)); check('first message carries the guide', /with guide/.test(s));
   check('tool shown done', await js(`return S.items.some(i=>i.kind==='tool'&&i.id==='t1'&&i.status==='done')`)); check('plan shown', await js(`return S.items.some(i=>i.kind==='todo'&&i.steps?.length===2)`));
   check('thinking shown', await js(`return S.items.some(i=>i.kind==='thinking')`)); check('context reading', await js(`return chat().ctx?.used===52000 && chat().ctx?.max===200000`));
   check('models learnt', await until(`(S.models[A]||[]).some(m=>m.id==='fake-flash')`, 8000));

@@ -11,7 +11,7 @@ const flat = c => typeof c === 'string' ? c : Array.isArray(c) ? c.map(b => b.ty
 const cap = (s, n = 20000) => s.length > n ? s.slice(0, n) + '\n… (shortened)' : s;
 
 function describe(name, i = {}) {
-  if (name.startsWith('mcp__trilume__')) return ours(name.slice('mcp__trilume__'.length), i);
+  if (name.startsWith('mcp__uniroof__')) return ours(name.slice('mcp__uniroof__'.length), i);
   const file = i.file_path && path.basename(i.file_path);
   return ({
     Bash: i.description || i.command, PowerShell: i.description || i.command, Read: `Read ${file}`, Edit: `Edited ${file}`, Write: `Wrote ${file}`,
@@ -46,7 +46,7 @@ class Claude {
     const { query, createSdkMcpServer, tool } = await this.sdk;
     const run = { todos: new Map(), input: [], wake: null, closed: false, done: null, blocks: new Map(), streamed: new Set() };
     async function* feed() { while (!run.closed) { if (run.input.length) yield run.input.shift(); else await new Promise(r => { run.wake = r; }); } }
-    const server = createSdkMcpServer({ name: 'trilume', version: '1.0.0', alwaysLoad: true,
+    const server = createSdkMcpServer({ name: 'uniroof', version: '1.0.0', alwaysLoad: true,
       tools: peerTools(this.hub, chat.id).map(t => tool(t.name, t.description, t.schema, t.run, { annotations: { readOnlyHint: t.readOnly } })) });
     fs.mkdirSync(chat.cwd, { recursive: true }); run.model = want.model || null; run.effort = want.effort || null;
     run.q = query({ prompt: feed(), options: {
@@ -57,8 +57,8 @@ class Claude {
       systemPrompt: { type: 'preset', preset: 'claude_code', append: instructions(chat) }, settingSources: ['user', 'project', 'local'],
       thinking: { type: 'adaptive', display: 'summarized' }, includePartialMessages: true,
       permissionMode: MODES[chat.mode], ...(chat.mode === 'full' ? { allowDangerouslySkipPermissions: true } : {}),
-      mcpServers: { ...this.servers(chat.cwd), trilume: server }, disallowedTools: ['ListAgents'],
-      allowedTools: OURS.map(n => 'mcp__trilume__' + n),
+      mcpServers: { ...this.servers(chat.cwd), uniroof: server }, disallowedTools: ['ListAgents'],
+      allowedTools: OURS.map(n => 'mcp__uniroof__' + n),
       canUseTool: (name, input, o) => this.permit(chat, name, input, o),
       stderr: s => { run.stderr = ((run.stderr || '') + s).slice(-2000); },
     } });
@@ -91,7 +91,7 @@ class Claude {
       m.message.content.forEach((b, n) => {
         if (b.type === 'text' && !run.streamed.has(m.message.id) && b.text.trim() && !m.error) this.hub.put(chat.id, { id: `${m.message.id}:t${n}`, kind: 'assistant', text: b.text });
         if (b.type === 'tool_use' && this.todo(chat, run, b)) return;
-        if (b.type === 'tool_use' && !['AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode'].includes(b.name) && !SENDS.some(n => b.name === 'mcp__trilume__' + n))
+        if (b.type === 'tool_use' && !['AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode'].includes(b.name) && !SENDS.some(n => b.name === 'mcp__uniroof__' + n))
           this.hub.put(chat.id, { id: b.id, kind: 'tool', title: describe(b.name, b.input), detail: cap(detail(b.name, b.input)), status: 'running', live: true }, false);
       });
     }

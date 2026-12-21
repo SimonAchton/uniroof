@@ -25,12 +25,29 @@ function drawSide() {
 function diffView(text) { return el('pre.diff', {}, text.split('\n').map(l => el(`span${l[0] === '+' ? '.add' : l[0] === '-' ? '.del' : l.startsWith('@@') ? '.at' : ''}`, {}, l || ' '))); }
 const ask = text => { const pid = S.proj; if (pid) { sendToProject(text, []); return; } call('send', S.cur, text, []).then(toEnd); };
 const openDiffs = new Set();
+// Each change in a file on its own, to keep or take back. Kept ones fold away; they are only marked here, nothing is written.
+const kept = new Set();
+function hunksView(o, f) {
+  const box = el('div.hunks'); const key = h => o + '\n' + f.path + '\n' + h;
+  const bar = (label, h, undo, undoText) => { const k = key(h); const err = el('span.err'); return el('div.hunkbar', {}, el('span', {}, label), err, el('span.grow'),
+    kept.has(k) ? el('button.btn', { onclick: () => { kept.delete(k); fill(); } }, 'Review again') : el('button.btn', { title: 'Mark as reviewed and fold it away', onclick: () => { kept.add(k); fill(); } }, 'Keep'),
+    kept.has(k) ? null : el('button.btn', { onclick: async e => { e.currentTarget.disabled = true; try { await undo(); drawChanges(); } catch (x) { err.textContent = String(x.message || x).replace(/^Error invoking remote method '\w+': (Error: )?/, ''); e.target.disabled = false; } } }, undoText)); };
+  const fill = () => {
+    if (f.state === 'new' || f.state === 'deleted' || f.binary) {
+      const undo = () => f.state === 'new' ? new Promise((ok, no) => { let going; dialogBox('Move to the Recycle Bin?', `${f.path} is new. It goes to the Recycle Bin, where you can get it back.`, null, 'Move to Recycle Bin', () => { going = call('undoChange', o, f.path, 'new', null).then(ok, no); }).addEventListener('close', () => setTimeout(() => going || ok(), 0)); }) : call('undoChange', o, f.path, f.state, null);
+      return box.replaceChildren(bar(f.state === 'new' ? 'New file' : f.state === 'deleted' ? 'Deleted file' : 'Changed file', '*', undo, f.state === 'new' ? 'Move to Recycle Bin' : f.state === 'deleted' ? 'Bring back' : 'Undo'), kept.has(key('*')) ? '' : f.binary ? el('p.empty', {}, 'Not a text file.') : diffView(f.diff));
+    }
+    box.replaceChildren(...f.diff.split(/^(?=@@)/m).filter(Boolean).map(h => { const m = h.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))?/); let at = m ? +m[1] : 0; const nums = []; for (const l of h.split('\n').slice(1)) { if (l[0] === '+' || l[0] === '-') nums.push(at); if (l[0] === '+' || l[0] === ' ') at++; } const from = nums[0] || 1; const to = Math.max(from, nums.at(-1) || 0);
+      return el(`div.hunk${kept.has(key(h)) ? '.kept' : ''}`, {}, bar(to > from ? `Lines ${from}–${to}` : `Line ${from}`, h, () => call('undoChange', o, f.path, 'changed', h), 'Undo'), kept.has(key(h)) ? null : diffView(h.replace(/^@@[^\n]*\n/, '').replace(/\n$/, ''))); }));
+  };
+  fill(); return box;
+}
 async function drawChanges() {
   const o = owner(); const r = await api.call('changes', o).catch(e => ({ error: e.message, files: [] })); const body = $('paneBody'); const tools = $('paneTools'); if (o !== owner() || P.side !== 'changes' || !body) return; const add = r.files.reduce((n, f) => n + f.add, 0); const del = r.files.reduce((n, f) => n + f.del, 0);
   tools.replaceChildren(...[r.git ? icon('git-branch') : null, el('b', { title: r.branch }, r.git ? r.branch || 'No branch' : 'Changes'), r.files.length ? el('span.change', { style: 'background:none;margin:0 0 0 4px' }, el('em.add', {}, `+${add} `), el('em.del', {}, `−${del}`)) : null, el('span.grow'),
     r.files.length ? el('button.btn', { onclick: () => ask(REVIEW) }, 'Review') : null, r.files.length ? el('button.btn', { onclick: () => ask('Commit the current changes with a clear message. Do not push.') }, 'Commit') : null, iconBtn('rotate-cw', 'Refresh', drawChanges)].filter(Boolean));
   const at = body.scrollTop;
-  if (r.git) body.replaceChildren(...(r.files.length ? r.files.map(f => { const k = o + f.path; const d = el('details.change', { open: openDiffs.has(k), ontoggle: () => { if (d.open) { openDiffs.add(k); if (!d.children[1]) d.append(f.binary ? el('p.empty', {}, 'Not a text file.') : diffView(f.diff)); } else openDiffs.delete(k); } }, el('summary', { title: f.path }, chev(), el('span', {}, '\u200e' + f.path), f.state !== 'changed' ? el('em', {}, f.state) : null, f.binary ? null : el('em.add', {}, `+${f.add}`), f.binary ? null : el('em.del', {}, `−${f.del}`))); return d; }) : [el('p.empty', {}, 'Nothing has changed since the last commit.')]), ...(r.more ? [el('p.empty', {}, `And ${r.more} more new files.`)] : []));
+  if (r.git) body.replaceChildren(...(r.files.length ? r.files.map(f => { const k = o + f.path; const d = el('details.change', { open: openDiffs.has(k), ontoggle: () => { if (d.open) { openDiffs.add(k); if (!d.children[1]) d.append(hunksView(o, f)); } else openDiffs.delete(k); } }, el('summary', { title: f.path }, chev(), el('span', {}, '\u200e' + f.path), f.state !== 'changed' ? el('em', {}, f.state) : null, f.binary ? null : el('em.add', {}, `+${f.add}`), f.binary ? null : el('em.del', {}, `−${f.del}`))); return d; }) : [el('p.empty', {}, 'Nothing has changed since the last commit.')]), ...(r.more ? [el('p.empty', {}, `And ${r.more} more new files.`)] : []));
   else { const edits = S.items.filter(isEdit); body.replaceChildren(...(r.error ? [el('p.empty', {}, r.error)] : edits.length ? [el('p.empty', {}, 'This folder has no git history, so these are the edits made in this chat.'), ...edits.map(i => el('details.change', {}, el('summary', {}, chev(), el('span', {}, i.title)), diffView(i.detail)))] : [el('p.empty', {}, 'No changes yet. Edits made by this chat are listed here.')])); }
   body.scrollTop = at;
 }

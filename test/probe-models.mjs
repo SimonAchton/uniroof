@@ -1,6 +1,6 @@
 // Prints the Claude model ids this computer offers, and times a tiny GPT classification with a throwaway thread.
 import { createRequire } from 'node:module'; const require = createRequire(import.meta.url); import os from 'node:os'; import path from 'node:path'; import fs from 'node:fs';
-const { Claude } = require('../src/claude.cjs'); const { Codex } = require('../src/codex.cjs'); const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'trilume-test-'));
+const { Claude } = require('../src/claude.cjs'); const { Codex } = require('../src/codex.cjs'); const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'uniroof-test-'));
 const hub = { emit() {}, items: () => [] }; const c = new Claude(hub, dir), g = new Codex(hub, { config: () => ({}) });
 setTimeout(() => { console.log('TIMEOUT'); process.exit(1); }, 55000);
 console.log('claude', JSON.stringify((await c.models().catch(e => e.message))));
