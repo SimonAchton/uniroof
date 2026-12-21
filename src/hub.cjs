@@ -1,0 +1,272 @@
+'use strict';
+// Owns every chat and project: metadata, transcripts, one turn at a time per chat, choosing the AI for each turn,
+// and delivery of messages between chats.
+const crypto = require('node:crypto'); const { EventEmitter } = require('node:events');
+const uid = () => crypto.randomUUID();
+const MAX_DEPTH = 16;       // longest back-and-forth between chats without the user writing anything
+const MAX_PEER = 60;        // total chat-to-chat messages since the user last wrote
+const MAX_HELPERS = 5;      // helpers one chat may have working at once
+const NAMES = { claude: 'Claude', gpt: 'GPT' };
+const oneLine = (t, n) => { t = (t || '').replace(/\s+/g, ' ').trim(); return t.length > n ? t.slice(0, n - 1).trimEnd() + '…' : t; };
+
+class Hub extends EventEmitter {
+  constructor(store) { super(); this.store = store; store.data.projects ||= []; this.providers = {}; this.router = null; this.live = new Map(); this.peerCount = 0; }
+  get chats() { return this.store.data.chats; }
+  get projects() { return this.store.data.projects; }
+  chat(id) { const c = this.chats.find(c => c.id === id); if (!c) throw new Error('That chat no longer exists.'); return c; }
+  project(id) { const p = this.projects.find(p => p.id === id); if (!p) throw new Error('That project no longer exists.'); return p; }
+  members(pid) { return this.chats.filter(c => c.projectId === pid && !c.archived); }
+  state(id) { let s = this.live.get(id); if (!s) this.live.set(id, s = { queue: [], busy: false, items: null, asks: new Map(), agents: new Map(), turn: null }); return s; }
+  items(id) { const s = this.state(id); return s.items ||= this.store.items(id); }
+  view(c) { const s = this.state(c.id); return { ...c, busy: s.busy, choosing: !!s.choosing, waiting: s.asks.size > 0, queued: s.queue.length, agents: [...s.agents.values()] }; }
+  // Helper agents that Claude or GPT start inside a turn by themselves. info: { name, model } while working, null when done.
+  agent(id, key, info) { const a = this.state(id).agents; const c = this.chats.find(c => c.id === id); if (!c || (!info && !a.has(key))) return; if (info) a.set(key, { id: key, ...a.get(key), ...info }); else a.delete(key); this.changed(c); }
+  list() { return this.chats.map(c => this.view(c)); }
+  changed(c, touch) { if (touch) c.updatedAt = Date.now(); this.store.save(); this.emit('event', { type: 'chat', chat: this.view(c) }); }
+
+  // ai: null = whichever suits. model: null = chosen for every message. provider: the AI it is running on now.
+  create(o) {
+    const c = { id: uid().slice(0, 8), provider: o.provider || null, ai: o.ai || null, title: o.title || 'New chat', autoTitle: !o.title, model: o.model || null, effort: o.effort || null,
+      mode: o.mode || 'ask', cwd: o.cwd, projectId: o.projectId || null, role: o.role || null, parent: o.parent || null, linked: !!o.linked,
+      createdAt: Date.now(), updatedAt: Date.now(), session: o.session || null, forkFrom: o.forkFrom || null };
+    this.chats.push(c); for (const i of o.items || []) this.put(c.id, i);
+    this.changed(c); return c;
+  }
+  update(id, patch) {
+    const c = this.chat(id);
+    if ('cwd' in patch && (c.session || c.forkFrom)) throw new Error('The folder is fixed once a chat has started.');
+    if ('projectId' in patch && patch.projectId) this.project(patch.projectId);
+    for (const k of ['title', 'ai', 'model', 'effort', 'mode', 'cwd', 'projectId', 'pinned', 'archived', 'unread']) if (k in patch) c[k] = patch[k];
+    if ('title' in patch) c.autoTitle = false;
+    if ('projectId' in patch) for (const h of this.chats) if (h.parent === id) h.projectId = c.projectId;
+    if ('mode' in patch && c.provider) this.providers[c.provider].configure?.(c);
+    this.changed(c); return this.view(c);
+  }
+  async remove(id) {
+    const c = this.chat(id); for (const h of this.chats.filter(x => x.parent === id)) await this.remove(h.id);
+    if (c.provider) await this.providers[c.provider].close?.(c); this.emit('closed', id);
+    this.store.data.chats = this.chats.filter(x => x.id !== id); this.live.delete(id); this.store.removeItems(id); this.store.save();
+    this.emit('event', { type: 'removed', id });
+  }
+
+  // --- projects ---------------------------------------------------------------------------------------------
+  saveProject(p) { this.store.save(); this.emit('event', { type: 'project', project: p }); return p; }
+  createProject(o) { const p = { id: uid().slice(0, 8), name: o.name, cwd: o.cwd, createdAt: Date.now() }; this.projects.push(p); return this.saveProject(p); }
+  updateProject(id, patch) { const p = this.project(id); for (const k of ['name', 'cwd', 'collapsed', 'accounts']) if (k in patch) p[k] = patch[k]; return this.saveProject(p); }
+  removeProject(id) { // the chats stay, as ordinary chats
+    this.project(id); for (const c of this.chats) if (c.projectId === id) { c.projectId = null; if (c.role) this.setRole(c, null); this.changed(c); }
+    this.store.data.projects = this.projects.filter(p => p.id !== id); this.store.save(); this.emit('closed', id); this.emit('event', { type: 'project-removed', id });
+  }
+  setRole(c, role) { c.role = role; if (c.provider) this.providers[c.provider].configure?.(c, true); } // the instructions change with it
+  setManager(pid, on, defaults = {}) {
+    const p = this.project(pid); const now = this.members(pid).find(c => c.role === 'manager');
+    if (on && !now) return this.view(this.create({ ...defaults, ai: null, model: null, title: 'Project manager', role: 'manager', projectId: pid, cwd: p.cwd }));
+    if (!on && now) { this.setRole(now, null); this.changed(now); }
+    return now ? this.view(now) : null;
+  }
+  // The group view: what the user wrote, what each chat answered, what chats sent each other, and open questions.
+  inFeed(i) { return !i.old && (['user', 'sent', 'ask', 'error'].includes(i.kind) || (i.kind === 'assistant' && i.final)); }
+  feed(pid) { this.project(pid); return this.chats.filter(c => c.projectId === pid).flatMap(c => this.items(c.id).filter(i => this.inFeed(i)).map(i => ({ ...i, chatId: c.id }))).sort((a, b) => a.at - b.at).slice(-400); }
+  about(c) { const l = this.items(c.id); const say = k => l.filter(i => i.kind === k && i.text); return `first asked: ${oneLine(say('user')[0]?.text, 160) || 'nothing yet'}; last answer: ${oneLine(say('assistant').at(-1)?.text, 160) || 'none'}`; }
+  // to: a chat id, or null to let the cheapest model decide. Returns the chat that got it.
+  async sendProject(pid, text, files = [], to = null, defaults = {}) {
+    const p = this.project(pid); let c, label;
+    if (to) c = this.chat(to);
+    else {
+      const all = this.members(pid).filter(x => !x.parent).sort((a, b) => (b.role === 'manager') - (a.role === 'manager') || b.updatedAt - a.updatedAt).slice(0, 40);
+      const r = await this.router.dispatch(text, files, all, x => this.about(x)); label = r.label;
+      c = r.id ? this.chat(r.id) : this.create({ ...defaults, ai: null, model: null, effort: null, projectId: pid, cwd: p.cwd });
+    }
+    this.sendUser(c.id, text, files, { label, dispatched: !to }); return this.view(c);
+  }
+  async stopProject(pid) { await Promise.all(this.chats.filter(c => c.projectId === pid).map(c => this.stop(c.id))); }
+
+  // --- transcript -------------------------------------------------------------------------------------------
+  put(id, item, save = true) {
+    item.id ||= uid(); item.at ||= Date.now();
+    const items = this.items(id); const n = items.findIndex(i => i.id === item.id);
+    if (n < 0) items.push(item); else { item = { ...items[n], ...item, at: item.moved ? item.at : items[n].at }; items[n] = item; }
+    if (save) this.store.append(id, item);
+    this.emit('event', { type: 'item', chatId: id, item }); return item;
+  }
+  delta(id, itemId, kind, text) {
+    const items = this.items(id); let it = items.find(i => i.id === itemId);
+    if (!it) { it = { id: itemId, kind, text: '', at: Date.now(), live: true }; items.push(it); this.emit('event', { type: 'item', chatId: id, item: { ...it } }); }
+    it.text = (it.text || '') + text; this.emit('event', { type: 'delta', chatId: id, itemId, text });
+  }
+
+  // --- turns ------------------------------------------------------------------------------------------------
+  sendUser(id, text, files = [], o = {}) {
+    const c = this.chat(id); this.peerCount = 0;
+    this.enqueue(c, { item: { id: uid(), kind: 'user', text, files, ...(o.dispatched ? { dispatched: true } : {}) }, text, files, depth: 0, label: o.label, boost: o.boost, skill: this.skill(c, text) });
+  }
+  // "/name …" runs one of the user's own skills or commands, on the AI that has it.
+  async commands(id) {
+    const c = this.chat(id); const ps = c.ai || c.linked ? [c.ai || c.provider] : ['claude', 'gpt']; const l = (await Promise.all(ps.map(async p => (await this.providers[p]?.commands?.(c).catch(() => null) || []).map(x => ({ ...x, ai: p }))))).flat();
+    this.state(id).commands = l; return l;
+  }
+  skill(c, text) { const n = text.match(/^\/([\w:.-]+)(?:\s|$)/)?.[1]; if (!n) return null; const l = (this.state(c.id).commands || []).filter(x => x.name === n); return l.find(x => x.ai === c.provider) || l[0] || null; }
+  compact(id) { // shortens what the AI has to re-read; the transcript here stays complete
+    const c = this.chat(id); if (!c.session) throw new Error('There is nothing to shorten yet.'); if (this.state(id).busy) throw new Error('Wait until the current answer is finished.');
+    this.enqueue(c, { item: { id: uid(), kind: 'note', text: 'Conversation shortened to free up room. Everything is still shown here.' }, text: '', files: [], depth: 0, action: 'compact' });
+  }
+  branch(id, itemId) { // a new chat with everything up to and including this message
+    const c = this.chat(id); const l = this.items(id); const n = l.findIndex(i => i.id === itemId); if (n < 0) throw new Error('That message no longer exists.');
+    const items = l.slice(0, n + 1).filter(i => i.kind !== 'ask').map(i => ({ ...i, id: uid(), live: false, queued: false, old: true })); const b = this.create({ ai: c.ai, model: c.model, effort: c.effort, mode: c.mode, title: oneLine(c.title, 52) + ' (branch)', cwd: c.cwd, projectId: c.projectId, items: [...items, { kind: 'note', old: true, text: `Branched from "${c.title}". Files are shared with it and were not changed back.` }] });
+    b.carry = true; b.lastRoute = c.lastRoute; this.changed(b); return this.view(b);
+  }
+  again(id) { // the last request once more, one step stronger
+    const last = this.items(id).filter(i => i.kind === 'user' && !i.cancelled).at(-1); if (!last) throw new Error('There is nothing to answer again.');
+    this.sendUser(id, last.text, last.files || [], { boost: true });
+  }
+  enqueue(c, job) {
+    const s = this.state(c.id); job.item.queued = s.busy;
+    if (c.autoTitle && job.item.kind === 'user') { const t = oneLine(job.item.text, 48); if (t) c.title = t; }
+    this.put(c.id, job.item); s.queue.push(job); c.archived = false; this.changed(c, true); this.next(c);
+  }
+  before(c, item) { // a few lines of context for the model that labels the request
+    const l = this.items(c.id); const n = l.findIndex(i => i.id === item.id);
+    return l.slice(0, n < 0 ? undefined : n).filter(i => ['user', 'assistant'].includes(i.kind) && i.text).slice(-3).map(i => `${i.kind === 'user' ? 'User' : 'AI'}: ${oneLine(i.text, 350)}`).join('\n');
+  }
+  // Decides AI, model and effort for this turn, and carries the conversation over when the AI changes.
+  async route(c, job) {
+    let run;
+    if (job.action) { job.run = c.run?.model ? c.run : null; return; }
+    if (c.model || !this.router) {
+      const p = c.ai || c.provider || 'claude'; const m = this.router && (await this.router.list(p, c) || []).find(x => x.id === c.model);
+      run = { provider: p, model: c.model, name: m?.name || c.model || NAMES[p], effort: c.effort };
+    } else {
+      const size = this.items(c.id).reduce((n, i) => n + (i.text?.length || 0) + (i.output?.length || 0), 0);
+      run = await this.router.choose(job.skill ? { ...c, ai: c.ai || job.skill.ai } : c, { text: job.item.text, files: job.files, before: this.before(c, job.item), size, keep: job.keep, boost: job.boost, label: job.label });
+      c.lastRoute = { kind: run.kind, level: run.level }; if (c.autoTitle && run.title) c.title = oneLine(run.title, 60);
+    }
+    c.autoTitle = false; if (c.provider && c.provider !== run.provider) { c.context = 0; c.ctx = null; await this.switchTo(c, run.provider, job); } // the other AI measures its own context after its first answer
+    else if (c.carry) this.carryOver(c, job, this.upTo(c, job)); c.carry = false; if (job.skill?.ai !== run.provider) job.skill = null;
+    c.provider = run.provider; job.run = run; c.run = { provider: run.provider, model: run.model, name: run.name, effort: run.effort, why: run.why };
+  }
+  async switchTo(c, to, job) {
+    await this.providers[c.provider].close?.(c); const upTo = this.upTo(c, job);
+    c.parked = { ...c.parked, [c.provider]: { session: c.session, forkFrom: c.forkFrom, seen: upTo.at(-1)?.id } };
+    const p = c.parked[to]; c.session = p?.session || null; c.forkFrom = p?.forkFrom || null; c.linked = false;
+    this.carryOver(c, job, upTo.slice(p?.seen ? upTo.findIndex(i => i.id === p.seen) + 1 : 0));
+  }
+  upTo(c, job) { const all = this.items(c.id); const n = all.findIndex(i => i.id === job.item.id); return all.slice(0, n < 0 ? undefined : n); }
+  carryOver(c, job, items) {
+    const who = { user: 'User', assistant: NAMES[c.provider] || 'AI', peer: 'Another chat' }; let room = 80000; const lines = [];
+    for (const i of items.filter(i => who[i.kind] && i.text).reverse()) { const t = `${who[i.kind]}: ${i.text.slice(0, 12000)}`; if ((room -= t.length) < 0) break; lines.unshift(t); }
+    if (lines.length && job.skill) job.text += `\n\n[Conversation so far, for context:]\n\n${lines.join('\n\n')}`; // a skill call has to come first
+    else if (lines.length) job.text = `[Conversation so far, carried over from an earlier part of this chat. Continue it naturally.]\n\n${lines.join('\n\n')}\n\n[End of the carried-over part. The new message:]\n\n${job.text}`;
+  }
+  async next(c, again) {
+    const s = this.state(c.id); if (!again && (s.busy || !s.queue.length)) return;
+    const job = again || s.queue.shift(); const jobs = [job]; s.busy = true;
+    if (!again && job.isReply) while (s.queue[0]?.isReply) { const j = s.queue.shift(); jobs.push(j); job.text += '\n\n' + j.text; job.depth = Math.max(job.depth, j.depth); } // answers that arrived together are read together
+    s.turn = { job, answer: '', stopped: false }; const raw = job.text;
+    if (!again) for (const j of jobs) if (j.item.queued) { const l = this.items(c.id); l.splice(l.findIndex(i => i.id === j.item.id), 1); this.put(c.id, { ...j.item, at: Date.now(), queued: false, moved: true }); } // a waiting message moves to where it is answered
+    let error = null; s.choosing = !c.model; this.changed(c);
+    try {
+      await this.route(c, job); s.choosing = false; this.changed(c);
+      if (!s.turn.stopped) await (job.action === 'compact' ? this.providers[c.provider].compact(c, job) : this.providers[c.provider].turn(c, job));
+    } catch (e) { error = e; }
+    s.choosing = false; if (!this.chats.includes(c)) return; // deleted while running
+    for (const i of this.items(c.id)) if (i.live) this.put(c.id, { ...i, live: false, ...(i.status === 'running' ? { status: 'stopped' } : {}) });
+    for (const a of [...s.asks.values()]) a.settle(null);
+    if (error && !s.turn.stopped && c.provider) {
+      if (/^signin|^missing/.test(error.code || '') && this.router) this.router.signedIn[this.router.key(c.provider, c)] = false;
+      if (error.code === 'limit' && this.router) { // carry on with the other AI when the chat is not tied to one
+        this.router.hitLimit(c.provider, c); const other = c.provider === 'gpt' ? 'claude' : 'gpt';
+        if (!c.ai && !job.moved && this.providers[other] && this.router.open(other, c) && await this.router.ready(other, c)) {
+          this.put(c.id, { kind: 'note', text: `${NAMES[c.provider]} has reached its usage limit. Continuing with ${NAMES[other]}.` });
+          job.moved = true; job.text = raw; job.label = c.lastRoute; return this.next(c, job);
+        }
+      }
+      this.put(c.id, { kind: 'error', text: error.message, code: error.code });
+    }
+    const { answer, stopped } = s.turn; const l = this.items(c.id); const last = l.slice(l.findIndex(i => i.id === jobs.at(-1).item.id)).filter(i => i.kind === 'assistant').at(-1);
+    if (last && !error) this.put(c.id, { id: last.id, final: true, run: c.run });
+    s.busy = false; s.turn = null; s.agents.clear(); c.unread = true; c.syncedAt = Date.now(); this.changed(c, true);
+    if (job.replyTo) this.reply(c, job, stopped ? '(The user stopped this chat before it finished.)' : error ? `(This chat could not answer: ${error.message})` : answer || '(No text answer.)');
+    this.emit('turn-end', c, { error, stopped }); this.next(c);
+  }
+  answer(id, text) { const t = this.state(id).turn; if (t) t.answer = text; }
+  async stop(id) {
+    const c = this.chat(id); const s = this.state(id);
+    for (const j of s.queue.splice(0)) this.put(id, { ...j.item, queued: false, cancelled: true });
+    if (s.turn) { s.turn.stopped = true; for (const a of [...s.asks.values()]) a.settle(null); if (c.provider && !s.choosing) await this.providers[c.provider].stop(c); }
+    this.changed(c);
+  }
+
+  // --- approvals and questions ------------------------------------------------------------------------------
+  // Resolves to the user's answer, or null when the turn ends first.
+  ask(id, ask) {
+    const s = this.state(id); const c = this.chat(id); const item = this.put(id, { kind: 'ask', ...ask, state: 'open' }, false);
+    return new Promise(resolve => {
+      s.asks.set(item.id, { settle: answer => { if (!s.asks.delete(item.id)) return; this.put(id, { ...item, state: answer ? 'done' : 'expired', answer }); this.changed(c); resolve(answer); } });
+      this.changed(c); this.emit('attention', c);
+    });
+  }
+  settle(id, askId, answer) { this.state(id).asks.get(askId)?.settle(answer); }
+
+  // --- chats kept in the other apps -------------------------------------------------------------------------
+  replaceItems(id, items) { this.store.removeItems(id); this.state(id).items = []; for (const i of items) { i.at ||= Date.now(); this.state(id).items.push(i); this.store.append(id, i); } }
+  // A linked chat continues the original conversation, so messages added in the other app are read in when it is opened.
+  async sync(id) {
+    const c = this.chat(id); const p = this.providers[c.provider]; if (!c.linked || !c.session || this.state(id).busy || !p.changedAt) return false;
+    const at = await p.changedAt(c).catch(() => 0); if (!at || at <= (c.syncedAt || 0) + 5000) return false;
+    const items = await p.readHistory({ id: c.session, cwd: c.cwd }); if (this.state(id).busy || !items.length) return false;
+    await p.close?.(c, true); this.replaceItems(id, items.map(i => ({ ...i, old: true }))); c.syncedAt = Date.now(); this.changed(c); return true;
+  }
+
+  // --- chat to chat -----------------------------------------------------------------------------------------
+  peers(id) {
+    const me = this.chat(id); const name = pid => this.projects.find(p => p.id === pid)?.name;
+    return this.chats.filter(c => c.id !== id && !c.archived && !c.parent).sort((a, b) => (b.projectId === me.projectId) - (a.projectId === me.projectId))
+      .map(c => ({ id: c.id, title: c.title, ai: NAMES[c.provider] || 'not started', status: this.state(c.id).busy ? 'working' : 'idle', folder: c.cwd, ...(c.projectId ? { project: name(c.projectId), same_project: c.projectId === me.projectId } : {}) }));
+  }
+  findPeer(from, ref) {
+    const all = this.chats.filter(c => c.id !== from && !c.archived); const r = String(ref).trim().toLowerCase();
+    const hit = all.filter(c => c.id === r); const m = hit.length ? hit : all.filter(c => c.title.toLowerCase() === r);
+    if (m.length === 1) return m[0];
+    throw new Error(m.length ? `Several chats are called "${ref}". Use the id from list_chats.` : `No open chat matches "${ref}". Use list_chats.`);
+  }
+  readPeer(from, ref, last) {
+    const c = this.findPeer(from, ref); const ai = NAMES[c.provider] || 'AI';
+    const who = { user: 'User', assistant: ai, peer: 'Another chat' };
+    const rows = this.items(c.id).filter(i => who[i.kind] && i.text).slice(-last).map(i => `${who[i.kind]}${i.fromTitle ? ` ("${i.fromTitle}")` : ''}: ${i.text.slice(0, 6000)}`);
+    return `Chat "${c.title}" (${ai}):\n\n` + (rows.join('\n\n') || '(empty)');
+  }
+  guard(depth) {
+    if (depth > MAX_DEPTH || this.peerCount >= MAX_PEER) throw new Error('Limit reached for messages between chats without the user. Not sent. Finish your turn and tell the user where things stand; they can write a message to continue.');
+    this.peerCount++;
+  }
+  sendPeer(from, ref, message, expectReply) { const dst = this.findPeer(from, ref); return this.deliver(this.chat(from), dst, message, expectReply); }
+  deliver(src, dst, message, expectReply, helper) {
+    this.guard((this.state(src.id).turn?.job.depth ?? 0) + 1); const depth = (this.state(src.id).turn?.job.depth ?? 0) + 1;
+    this.put(src.id, { kind: 'sent', text: message, toId: dst.id, toTitle: dst.title, toProvider: dst.provider, helper });
+    this.enqueue(dst, { depth, replyTo: expectReply ? src.id : null, files: [],
+      item: { id: uid(), kind: 'peer', text: message, fromId: src.id, fromTitle: src.title, fromProvider: src.provider },
+      text: `[Message from another chat] From "${src.title}" (${NAMES[src.provider]}, id ${src.id}). Not from the user. ${expectReply ? 'Your final answer will be sent back to it.' : 'No answer is expected.'}\n\n${message}` });
+    return `Delivered to "${dst.title}".` + (expectReply ? ' Its answer will arrive here as a new message. End your turn when you have nothing else to do.' : '');
+  }
+  // A helper is a one-off chat that does one task on the best-fitting AI and reports back. It is listed under its parent only.
+  startHelper(from, title, task, ai) {
+    const src = this.chat(from); if (src.parent) throw new Error('Helpers cannot start more helpers. Do the task yourself.');
+    if (this.chats.filter(c => c.parent === from && this.state(c.id).busy).length >= MAX_HELPERS) throw new Error(`You already have ${MAX_HELPERS} helpers working. End your turn and continue when one reports back.`);
+    const c = this.create({ title: oneLine(title, 60), parent: from, projectId: src.projectId, cwd: src.cwd, mode: src.mode, ai: ai === 'any' ? null : ai });
+    try { return this.deliver(src, c, task, true, true).replace('Delivered to', 'Started helper'); } catch (e) { this.remove(c.id); throw e; }
+  }
+  // Project manager only: a lasting chat in the project.
+  startChat(from, title, message, ai) {
+    const src = this.chat(from); if (src.role !== 'manager') throw new Error('Only the project manager can start chats.');
+    const c = this.create({ title: oneLine(title, 60), projectId: src.projectId, cwd: src.cwd, mode: src.mode, ai: ai === 'any' ? null : ai });
+    try { return this.deliver(src, c, message, true).replace('Delivered to', 'Started chat'); } catch (e) { this.remove(c.id); throw e; }
+  }
+  reply(c, job, text) {
+    const to = this.chats.find(x => x.id === job.replyTo); if (!to) return;
+    const depth = job.depth + 1;
+    const item = { id: uid(), kind: 'peer', reply: true, text, fromId: c.id, fromTitle: c.title, fromProvider: c.provider, helper: !!c.parent };
+    try { this.guard(depth); } catch { this.put(to.id, item); this.put(to.id, { kind: 'note', text: 'Paused: these chats have messaged each other many times without you. Write a message to let them continue.' }); this.changed(to, true); return; }
+    this.enqueue(to, { depth, replyTo: null, keep: true, isReply: true, files: [], item, text: `[Reply from another chat] "${c.title}" (${NAMES[c.provider]}, id ${c.id}) answered your message. Not from the user.\n\n${text}` });
+  }
+}
+module.exports = { Hub, NAMES, uid, MAX_DEPTH, MAX_PEER };

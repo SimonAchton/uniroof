@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Switchboard</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file:">
+<link rel="stylesheet" href="../node_modules/@xterm/xterm/css/xterm.css"><link rel="stylesheet" href="app.css"></head>
+<body>
+<aside id="side"><div id="sideIn">
+  <div class="drag" id="sideTop"><span class="grow"></span><button class="ico" id="newProject" title="New project" aria-label="New project"></button><button class="ico" id="newChat" title="New chat (Ctrl+N)" aria-label="New chat"></button></div>
+  <label id="find"><input id="search" type="search" placeholder="Search" aria-label="Search chats"></label>
+  <div class="seg" role="tablist"><button role="tab" id="tabChats" aria-selected="true">Chats</button><button role="tab" id="tabEarlier" aria-selected="false">Other apps</button></div>
+  <nav id="list" aria-label="Chats"></nav>
+  <footer><button id="usage" aria-haspopup="dialog"></button><button id="agents" hidden aria-haspopup="dialog"></button></footer>
+</div></aside>
+<main id="main">
+  <div id="top" class="drag"><button class="ico" id="sideToggle" title="Sidebar (Ctrl+B)" aria-label="Sidebar"></button><header id="head"></header><div class="group" id="paneButtons"><button class="ico" id="termToggle" title="Terminal (Ctrl+J)" aria-label="Terminal"></button><button class="ico" id="paneToggle" title="Changes, files and browser (Ctrl+Shift+B)" aria-label="Side pane"></button></div></div>
+  <div id="members" hidden></div>
+  <section id="scroll" tabindex="-1"><div id="log" aria-live="polite"></div></section>
+  <div id="float"><button id="toEnd" hidden aria-label="Go to the latest message"></button></div>
+  <div id="dock"></div>
+  <section id="term" aria-label="Terminal" hidden></section>
+</main>
+<aside id="pane" aria-label="Side pane"></aside>
+<div id="menu" class="pop" role="menu" hidden></div><div id="popover" class="pop" role="dialog" hidden></div><div id="toast" role="status" hidden></div>
+<script src="../node_modules/marked/lib/marked.umd.js"></script>
+<script src="../node_modules/dompurify/dist/purify.min.js"></script>
+<script src="../node_modules/@highlightjs/cdn-assets/highlight.min.js"></script>
+<script src="../node_modules/@xterm/xterm/lib/xterm.js"></script>
+<script src="../node_modules/@xterm/addon-fit/lib/addon-fit.js"></script>
+<script src="icons.js"></script>
+<script src="app.js"></script>
+<script src="projects.js"></script>
+<script src="usage.js"></script>
+<script src="panes.js"></script>
+</body></html>

@@ -1,0 +1,9 @@
+'use strict';
+// Labels real prompts with the real small model and prints what each AI setup would use. Usage: node test/labels.cjs
+const {Codex}=require('../src/codex.cjs'),{Router}=require('../src/router.cjs'),{EventEmitter}=require('node:events');
+const hub=new EventEmitter(); const g=new Codex(hub,{config:()=>({})}); const fake={status:async()=>({signedIn:true}),models:async()=>[]};
+hub.providers={gpt:g,claude:fake}; const r=new Router(hub); setTimeout(()=>{console.log('TIMEOUT');process.exit(1)},55000);
+const P=['thanks, that worked!','What is the capital of Peru?','Fix the typo "recieve" in README.md','Write a friendly email to my landlord about the broken heating','Add a dark mode toggle to my React settings page','Our websocket server randomly drops 1% of messages under load. Find out why and fix it.','Migrate this 200-file Express monolith to microservices with tests, no downtime','Prove that there are infinitely many primes of the form 4k+3','Review this pull request for security problems','Design a logo and landing page for my coffee shop','Which heat pump should I buy? Compare the current models with sources.','Make a pivot of sales per month from this CSV','Open my browser and book the cheapest slot every week','Oversæt "god morgen" til fransk'];
+(async()=>{ await r.ready('gpt'); await r.label('hi'); const t0=Date.now();
+  const rows=await Promise.all(P.map(async t=>{const l=await r.label(t);const c=await r.pick('claude',l.kind,l.level),o=await r.pick('gpt',l.kind,l.level);return [t.slice(0,44).padEnd(45),(l.kind+' '+l.level).padEnd(12),(await r.provider(l.kind,l.level)).padEnd(7),(c.model+' '+c.effort).padEnd(14),o.name+' '+o.effort,'| '+l.title].join('')}));
+  console.log(rows.join('\n')); console.log(P.length+' in parallel:',Date.now()-t0,'ms'); g.closeAll(); process.exit(0); })();

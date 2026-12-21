@@ -1,0 +1,22 @@
+'use strict';
+// The context meter by the send button: figures on hover, parts and "Compact now" on click; nothing before an AI is chosen. Uses no AI.
+require('./window.cjs')('context',async t=>{ const {w,js,shot,check,nativeTheme}=t; w.setSize(1100,640); nativeTheme.themeSource='light';
+  await js(`window.X={}; const mk=async(t,x)=>{const c=await call('create',{}); await call('update',c.id,{title:t}); X[c.id]=x; return c.id};
+    window.A=await mk('Price list',{provider:'claude',context:34,ctx:{used:340000,max:1000000,parts:[{name:'System prompt',tokens:9000},{name:'System tools',tokens:21000},{name:'Messages',tokens:310000},{name:'Autocompact buffer',tokens:33000,reserved:true}]}});
+    window.B=await mk('Shop website',{provider:'gpt',context:82,ctx:{used:213000,max:258000}}); window.C=await mk('Fresh chat',{provider:'claude'}); window.D=await mk('New chat',{});
+    window.E=await mk('Almost full',{provider:'claude',context:94,ctx:{used:188000,max:200000}});
+    await new Promise(r=>setTimeout(r,800)); for(const [id,x] of Object.entries(X)) S.chats.set(id,{...S.chats.get(id),...x});`);
+  const see=async id=>{ await js(`await open(${id}); await new Promise(r=>setTimeout(r,250))`); return js(`const b=document.querySelector('.bar .full'); return b?[b.className,b.title,b.innerText].join(' | '):'none'`); };
+  const a=await see('A'), b=await see('B'), c=await see('C'), d=await see('D'), e=await see('E'); for (const s of [a,b,c,d,e]) t.log('   ',s);
+  check('Claude chat shows figures',/Context 34% full · 340k of 1M tokens/.test(a)&&!/\d%$/.test(a.trim()));
+  check('GPT at 82% warns and shows the number',/full end high/.test(b)&&/213k of 258k/.test(b)&&/82%/.test(b));
+  check('near full is red',/full end bad/.test(e)&&/94%/.test(e));
+  check('before the first answer it says so',/measured after the first answer/.test(c)); check('no meter before an AI is chosen',d==='none');
+  await see('A'); await js("document.querySelector('.bar .full').click(); await new Promise(r=>setTimeout(r,300))");
+  const m=await js("return $('menu').innerText"); t.log('   menu:',m.replace(/\n/g,' / '));
+  check('panel lists parts and compact',/Context window/.test(m)&&/Messages\s*\n?\s*310k/.test(m)&&/kept free/.test(m)&&/Compact now/.test(m));
+  check('panel sits on top',await js("const r=$('menu').getBoundingClientRect(); return document.elementFromPoint(r.left+30,r.top+40)?.closest('#menu')!==null"));
+  await shot('c1-claude-light'); nativeTheme.themeSource='dark'; await new Promise(r=>setTimeout(r,300)); await shot('c2-claude-dark');
+  await js("closeMenu(); await open(B); await new Promise(r=>setTimeout(r,250)); document.querySelector('.bar .full').click(); await new Promise(r=>setTimeout(r,300))"); await shot('c3-gpt-dark');
+  nativeTheme.themeSource='light'; await new Promise(r=>setTimeout(r,300)); await shot('c4-gpt-light');
+},60000);

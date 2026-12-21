@@ -1,0 +1,240 @@
+'use strict';
+// Claude chats: runs Anthropic's own Claude Code program (bundled with the Agent SDK) with the user's own sign-in.
+const fs = require('node:fs'); const path = require('node:path'); const os = require('node:os'); const { spawn } = require('node:child_process');
+const { cleanEnv, attached } = require('./env.cjs'); const { peerTools, instructions, OURS, SENDS, describe: ours } = require('./peer-tools.cjs'); const usage = require('./usage.cjs');
+const EXE = path.join(__dirname, '..', 'node_modules', '@anthropic-ai', 'claude-agent-sdk-win32-x64', 'claude.exe');
+const IDLE_MS = 15 * 60e3;
+const MODES = { plan: 'plan', ask: 'default', edit: 'acceptEdits', full: 'bypassPermissions' };
+const IMAGES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' };
+const coded = (msg, code) => Object.assign(new Error(msg), { code });
+const flat = c => typeof c === 'string' ? c : Array.isArray(c) ? c.map(b => b.type === 'text' ? b.text : b.type === 'image' ? '[image]' : '').join('\n') : '';
+const cap = (s, n = 20000) => s.length > n ? s.slice(0, n) + '\n… (shortened)' : s;
+
+function describe(name, i = {}) {
+  if (name.startsWith('mcp__switchboard__')) return ours(name.slice(18), i);
+  const file = i.file_path && path.basename(i.file_path);
+  return ({
+    Bash: i.description || i.command, PowerShell: i.description || i.command, Read: `Read ${file}`, Edit: `Edited ${file}`, Write: `Wrote ${file}`,
+    Glob: `Looked for ${i.pattern}`, Grep: `Searched for ${i.pattern}`, WebSearch: `Searched the web: ${i.query}`, WebFetch: `Read ${i.url}`,
+    Agent: `Helper: ${i.description}${i.model ? ` (${i.model}${i.effort ? ', ' + i.effort : ''})` : ''}`, Skill: `Used skill ${i.skill}`,
+  })[name] || name.replace(/^mcp__/, '').replace(/__/g, ': ');
+}
+function detail(name, i = {}) {
+  if (i.command) return i.command;
+  if (name === 'Edit') return `${i.file_path}\n- ${String(i.old_string).replace(/\n/g, '\n- ')}\n+ ${String(i.new_string).replace(/\n/g, '\n+ ')}`;
+  if (name === 'Write') return `${i.file_path}\n${i.content}`;
+  return JSON.stringify(i, null, 2);
+}
+
+// Helper agents Claude can start by itself, one per size of task.
+const HELPERS = {
+  'quick-helper': { description: 'Lookups, searches, listing, simple edits and other small well-defined tasks. Cheapest and fastest.', model: 'haiku', effort: 'low', prompt: 'Do exactly the task you are given, briefly. Report the result and where you found it.' },
+  worker: { description: 'Ordinary well-specified work: a feature, a bug with a known cause, tests, a draft, data analysis.', model: 'sonnet', effort: 'medium', prompt: 'Complete the task you are given and check your result. Report what you did, what you checked and anything left open.' },
+  expert: { description: 'Hard problems only: unknown causes, architecture, subtle bugs, demanding reviews.', model: 'opus', effort: 'high', prompt: 'Solve the task you are given carefully and verify your conclusions. Report the result, the evidence and any remaining doubt.' },
+};
+
+class Claude {
+  constructor(hub, dir, account = { id: 'main' }) { this.hub = hub; this.dir = dir; this.account = account; this.runs = new Map(); this.sdk = import('@anthropic-ai/claude-agent-sdk'); }
+
+  env() { this.account.prepare?.(); return { ...cleanEnv(), ...(this.account.dir ? { CLAUDE_CONFIG_DIR: this.account.dir } : {}) }; }
+  // Tool servers the user added to Claude Code are kept in main's own state file, which other accounts do not read.
+  servers(cwd) {
+    if (!this.account.dir) return {}; const same = p => path.resolve(p).toLowerCase();
+    try { const s = JSON.parse(fs.readFileSync(path.join(os.homedir(), '.claude.json'), 'utf8')); return { ...s.mcpServers, ...Object.entries(s.projects || {}).find(([k]) => same(k) === same(cwd))?.[1].mcpServers }; } catch { return {}; }
+  }
+  async open(chat, want) {
+    const { query, createSdkMcpServer, tool } = await this.sdk;
+    const run = { todos: new Map(), input: [], wake: null, closed: false, done: null, blocks: new Map(), streamed: new Set() };
+    async function* feed() { while (!run.closed) { if (run.input.length) yield run.input.shift(); else await new Promise(r => { run.wake = r; }); } }
+    const server = createSdkMcpServer({ name: 'switchboard', version: '1.0.0', alwaysLoad: true,
+      tools: peerTools(this.hub, chat.id).map(t => tool(t.name, t.description, t.schema, t.run, { annotations: { readOnlyHint: t.readOnly } })) });
+    fs.mkdirSync(chat.cwd, { recursive: true }); run.model = want.model || null; run.effort = want.effort || null;
+    run.q = query({ prompt: feed(), options: {
+      cwd: chat.cwd, pathToClaudeCodeExecutable: EXE, env: { ...this.env(), CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1' },
+      ...(want.model ? { model: want.model } : {}), ...(want.effort ? { effort: want.effort } : {}), agents: HELPERS,
+      hooks: { PreToolUse: [{ matcher: 'Agent', hooks: [i => this.helper(chat, i)], timeout: 20 }] },
+      ...(chat.session ? { resume: chat.session } : chat.forkFrom ? { resume: chat.forkFrom, forkSession: true } : {}),
+      systemPrompt: { type: 'preset', preset: 'claude_code', append: instructions(chat) }, settingSources: ['user', 'project', 'local'],
+      thinking: { type: 'adaptive', display: 'summarized' }, includePartialMessages: true,
+      permissionMode: MODES[chat.mode], ...(chat.mode === 'full' ? { allowDangerouslySkipPermissions: true } : {}),
+      mcpServers: { ...this.servers(chat.cwd), switchboard: server }, disallowedTools: ['ListAgents'],
+      allowedTools: OURS.map(n => 'mcp__switchboard__' + n),
+      canUseTool: (name, input, o) => this.permit(chat, name, input, o),
+      stderr: s => { run.stderr = ((run.stderr || '') + s).slice(-2000); },
+    } });
+    this.runs.set(chat.id, run); this.pump(chat, run); return run;
+  }
+  // Gives a general helper without a chosen model the one that fits its task.
+  async helper(chat, i) {
+    const t = i.tool_input || {}; if (chat.model || !this.hub.router || t.model || (t.subagent_type && t.subagent_type !== 'general-purpose')) return {};
+    const l = await this.hub.router.label(`${t.description}\n${t.prompt}`); const m = await this.hub.router.pick('claude', l.kind, l.level, chat);
+    return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', updatedInput: { ...t, model: m.model, effort: m.effort } } };
+  }
+  async pump(chat, run) {
+    let failure = null;
+    try { for await (const m of run.q) this.message(chat, run, m); } catch (e) { failure = e; }
+    run.closed = true; if (this.runs.get(chat.id) === run) this.runs.delete(chat.id);
+    run.done?.reject(failure || new Error('Claude stopped unexpectedly.' + (run.stderr ? '\n' + run.stderr : '')));
+  }
+  message(chat, run, m) {
+    if (m.type === 'system' && m.subtype === 'init') {
+      chat.activeModel = m.model;
+      if (chat.session !== m.session_id) { run.fresh = !chat.session; run.previous = chat.session; run.fork = chat.forkFrom; chat.session = m.session_id; chat.forkFrom = null; }
+      this.hub.changed(chat); return;
+    }
+    if (m.type === 'rate_limit_event') { this.used(usage.claudeEvent(m.rate_limit_info, this.usage)); return; }
+    if (m.type === 'system' && m.subtype === 'task_started' && m.subagent_type) { this.hub.agent(chat.id, m.task_id, { name: m.description }); return; }
+    if (m.type === 'system' && m.subtype === 'task_notification') { this.hub.agent(chat.id, m.task_id, null); return; }
+    if (m.parent_tool_use_id) return; // helper agents: only their final result is shown
+    if (m.type === 'stream_event') { this.stream(chat, run, m.event); return; }
+    if (m.type === 'assistant') {
+      m.message.content.forEach((b, n) => {
+        if (b.type === 'text' && !run.streamed.has(m.message.id) && b.text.trim() && !m.error) this.hub.put(chat.id, { id: `${m.message.id}:t${n}`, kind: 'assistant', text: b.text });
+        if (b.type === 'tool_use' && this.todo(chat, run, b)) return;
+        if (b.type === 'tool_use' && !['AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode'].includes(b.name) && !SENDS.some(n => b.name === 'mcp__switchboard__' + n))
+          this.hub.put(chat.id, { id: b.id, kind: 'tool', title: describe(b.name, b.input), detail: cap(detail(b.name, b.input)), status: 'running', live: true }, false);
+      });
+    }
+    if (m.type === 'user' && Array.isArray(m.message.content)) {
+      for (const b of m.message.content) if (b.type === 'tool_result' && run.newTask?.has(b.tool_use_id)) { const id = flat(b.content).match(/#(\w+)/)?.[1]; if (id) { run.todos.set(id, run.newTask.get(b.tool_use_id)); this.showTodos(chat, run); } run.newTask.delete(b.tool_use_id); }
+      for (const b of m.message.content) if (b.type === 'tool_result' && this.hub.items(chat.id).some(i => i.id === b.tool_use_id))
+        this.hub.put(chat.id, { id: b.tool_use_id, status: b.is_error ? 'failed' : 'done', output: cap(flat(b.content)), live: false });
+    }
+    if (m.type === 'result') {
+      const text = m.result ?? (m.errors || []).join('\n'); const d = run.done; run.done = null; run.todos.clear(); if (!d) return; if (!m.is_error) this.measure(chat, run);
+      if (m.is_error && /not logged in|\/login|invalid api key|authentication/i.test(text)) {
+        if (run.fresh) { chat.session = null; chat.forkFrom = run.fork || null; } // nothing was said yet: start clean after signing in
+        d.reject(coded('Claude is not signed in yet.', 'signin-claude'));
+      } else if (m.is_error && /usage limit|limit reached|hit your .*limit/i.test(text)) d.reject(coded(text, 'limit'));
+      else if (m.is_error) d.reject(new Error(text || 'Claude could not finish this answer.'));
+      else { run.fresh = false; this.hub.answer(chat.id, text); d.resolve(); }
+    }
+  }
+  used(u) { this.usage = u; this.hub.emit('event', { type: 'usage', provider: 'claude', account: this.account.id, usage: u }); }
+  async plan(q) { const r = await q.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true }); if (r.rate_limits_available) this.used(usage.claude(r)); }
+  measure(chat, run) { // after an answer: how full the conversation is, and at most once a minute how much of the plan is used
+    run.q.getContextUsage().then(u => { chat.context = Math.round(u.percentage); chat.ctx = { used: u.totalTokens, max: u.maxTokens, model: u.model, parts: u.categories.filter(p => p.kind !== 'free' && !p.isDeferred && p.tokens > 0).map(p => ({ name: p.name, tokens: p.tokens, reserved: p.kind === 'buffer' })) }; this.hub.changed(chat); }).catch(() => {});
+    if (Date.now() - (this.asked || 0) > 60e3) { this.asked = Date.now(); this.plan(run.q).catch(() => {}); }
+  }
+  // Claude's own to-do list, kept as one item per answer. Returns true when the tool call was part of it.
+  todo(chat, run, b) {
+    const map = { completed: 'done', in_progress: 'active' }; const i = b.input || {};
+    if (b.name === 'TodoWrite') { run.todos = new Map((i.todos || []).map((t, n) => [String(n), { text: t.content, status: map[t.status] || 'open' }])); this.showTodos(chat, run); return true; }
+    if (b.name === 'TaskCreate') { (run.newTask ||= new Map()).set(b.id, { text: i.subject, status: 'open' }); return true; }
+    if (b.name === 'TaskUpdate') { const t = run.todos.get(String(i.taskId)); if (t && i.status === 'deleted') run.todos.delete(String(i.taskId)); else if (t) { if (i.subject) t.text = i.subject; if (i.status) t.status = map[i.status] || 'open'; } this.showTodos(chat, run); return true; }
+    return b.name === 'TaskList' || b.name === 'TaskGet';
+  }
+  showTodos(chat, run) { if (!run.todos.size) return; const t = this.hub.state(chat.id).turn; if (!t) return; t.todoId ||= 'todo-' + Date.now(); this.hub.put(chat.id, { id: t.todoId, kind: 'todo', steps: [...run.todos.values()].map(x => ({ ...x })) }); }
+  stream(chat, run, e) {
+    if (e.type === 'message_start') { run.msg = e.message.id; run.streamed.add(run.msg); run.blocks.clear(); }
+    else if (e.type === 'content_block_start') { const kind = { text: 'assistant', thinking: 'thinking' }[e.content_block.type]; if (kind) run.blocks.set(e.index, { id: `${run.msg}:${e.index}`, kind }); }
+    else if (e.type === 'content_block_delta') { const b = run.blocks.get(e.index); const t = e.delta.text ?? e.delta.thinking; if (b && t) { b.any = true; this.hub.delta(chat.id, b.id, b.kind, t); } }
+    else if (e.type === 'content_block_stop') { const b = run.blocks.get(e.index); if (b?.any) this.hub.put(chat.id, { id: b.id, live: false }); }
+  }
+  async permit(chat, name, input, o) {
+    if (name === 'AskUserQuestion') {
+      const a = await this.hub.ask(chat.id, { ask: 'question', questions: input.questions.map(q => ({ id: q.question, header: q.header, question: q.question, options: q.options, multi: q.multiSelect })) });
+      if (!a?.answers) return { behavior: 'deny', message: 'The user did not answer.' };
+      return { behavior: 'allow', updatedInput: { ...input, answers: Object.fromEntries(Object.entries(a.answers).map(([k, v]) => [k, v.join(', ')])) } };
+    }
+    if (name === 'ExitPlanMode') { // shown like any answer; the window offers "Carry out the plan" under it
+      if (input.plan) this.hub.put(chat.id, { kind: 'assistant', text: input.plan }); return { behavior: 'deny', message: 'The plan is now shown to the user, who decides whether to go ahead. Do not repeat it. End your turn with one short sentence.' };
+    }
+    const session = (o.suggestions || []).map(s => ({ ...s, destination: 'session' }));
+    const a = await this.hub.ask(chat.id, { ask: 'permission', title: o.title || `Claude wants to use ${o.displayName || name}`, reason: o.decisionReason,
+      detail: cap(detail(name, input), 6000), always: session.length > 0 && !o.suppressAlwaysAllowRule });
+    if (a?.decision === 'allow') return { behavior: 'allow', updatedInput: input };
+    if (a?.decision === 'always') return { behavior: 'allow', updatedInput: input, updatedPermissions: session };
+    return { behavior: 'deny', message: 'The user declined this action.' };
+  }
+
+  async turn(chat, job) {
+    let run = this.runs.get(chat.id);
+    if (run?.stale) { this.shut(chat.id); run = null; }
+    const want = job.run || { model: chat.model, effort: chat.effort };
+    if (run && ((want.model || null) !== run.model || (want.effort || null) !== run.effort)) {
+      try { await run.q.applyFlagSettings({ model: want.model || null, effortLevel: want.effort || null }); run.model = want.model || null; run.effort = want.effort || null; }
+      catch { this.shut(chat.id); run = null; } // reopened below with the new model
+    }
+    run ||= await this.open(chat, want); clearTimeout(run.idle);
+    const content = []; let text = job.text;
+    for (const f of job.files) {
+      const type = IMAGES[path.extname(f.path).toLowerCase()];
+      if (type && fs.statSync(f.path).size < 5e6) content.push({ type: 'image', source: { type: 'base64', media_type: type, data: fs.readFileSync(f.path, 'base64') } });
+      else text += attached(f.path);
+    }
+    content.push({ type: 'text', text });
+    try {
+      await new Promise((resolve, reject) => { run.done = { resolve, reject }; run.input.push({ type: 'user', message: { role: 'user', content }, parent_tool_use_id: null }); run.wake?.(); });
+    } catch (e) { if (e.code) this.shut(chat.id); throw e; }
+    finally { run.idle = setTimeout(() => this.shut(chat.id), IDLE_MS); run.idle.unref?.(); }
+  }
+  compact(chat, job) { return this.turn(chat, { ...job, text: '/compact' }); }
+  async commands(chat) {
+    const run = this.runs.get(chat.id); const list = q => q.supportedCommands(); const l = run ? await list(run.q) : await (this.cmds ||= new Map()).get(chat.cwd) || await this.aside(list, { cwd: fs.existsSync(chat.cwd) ? chat.cwd : this.dir, settingSources: ['user', 'project', 'local'] });
+    (this.cmds ||= new Map()).set(chat.cwd, l); return l.filter(c => !c.builtin).map(c => ({ name: c.name, note: c.description }));
+  }
+  configure(chat) { const r = this.runs.get(chat.id); if (r) r.stale = true; } // reopened with the new settings on the next message
+  async stop(chat) {
+    const run = this.runs.get(chat.id); if (!run) return;
+    await Promise.race([run.q.interrupt().catch(() => {}), new Promise(r => setTimeout(r, 4000))]);
+    setTimeout(() => { if (run.done) this.shut(chat.id); }, 4000).unref?.();
+  }
+  shut(id) { const r = this.runs.get(id); if (!r) return; this.runs.delete(id); r.closed = true; clearTimeout(r.idle); r.wake?.(); r.q.close(); }
+  async close(chat) { this.shut(chat.id); }
+  closeAll() { this.login?.kill(); for (const id of [...this.runs.keys()]) this.shut(id); }
+
+  // --- account, models, existing chats ----------------------------------------------------------------------
+  async quick(instructions, input, schema) { // one cheap question outside every chat
+    const { query } = await this.sdk; const abort = new AbortController(); const stop = setTimeout(() => abort.abort(), 15000);
+    try {
+      for await (const m of query({ prompt: input, options: { cwd: this.dir, env: this.env(), pathToClaudeCodeExecutable: EXE, model: 'haiku', effort: 'low', systemPrompt: instructions, tools: [], settingSources: [], persistSession: false, maxTurns: 3, outputFormat: { type: 'json_schema', schema }, abortController: abort } }))
+        if (m.type === 'result') return m.structured_output || null;
+    } finally { clearTimeout(stop); }
+    return null;
+  }
+  exec(args, onSpawn) {
+    return new Promise((ok, bad) => {
+      const p = spawn(EXE, args, { env: this.env(), windowsHide: true }); onSpawn?.(p); let out = '';
+      p.stdout.on('data', d => { out += d; }); p.stderr.on('data', d => { out += d; }); p.on('error', bad); p.on('close', code => ok({ code, out }));
+    });
+  }
+  async status() {
+    try { const { out } = await this.exec(['auth', 'status']); const s = JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1)); return { signedIn: !!s.loggedIn, plan: s.subscriptionType || '', email: s.email || '', org: s.orgId || '' }; }
+    catch (e) { return { signedIn: false, error: e.message }; }
+  }
+  async signIn() {
+    this.login?.kill(); const r = await this.exec(['auth', 'login', '--claudeai'], p => { this.login = p; }); this.login = null;
+    if (r.code !== 0) throw new Error(r.code === null ? 'Sign-in was cancelled.' : r.out.trim().slice(-400) || 'Sign-in was not completed.');
+  }
+  cancelSignIn() { this.login?.kill(); }
+  async signOut() { await this.exec(['auth', 'logout']); }
+  async aside(fn, o = {}) { // opens Claude without a conversation, only to ask it about itself
+    const { query } = await this.sdk; let end; const idle = new Promise(r => { end = r; });
+    const q = query({ prompt: (async function* () { await idle; })(), options: { cwd: this.dir, env: this.env(), pathToClaudeCodeExecutable: EXE, settingSources: [], persistSession: false, ...o } });
+    try { return await fn(q); } finally { end(); q.close(); }
+  }
+  models() {
+    return this.aside(async q => { const l = await q.supportedModels(); await this.plan(q).catch(() => {}); return l.map(m => ({ id: m.value, name: m.displayName, note: (m.description || '').replace(/\s*·\s*\$.*$/, ''), efforts: m.supportedEffortLevels || [], isDefault: m.value === 'default' })); });
+  }
+  refreshUsage() { return this.aside(q => this.plan(q)); }
+  async history(limit) {
+    const { listSessions } = await this.sdk;
+    return (await listSessions({ limit, includeProgrammatic: false })).map(s => ({ provider: 'claude', id: s.sessionId, title: s.customTitle || s.summary || s.firstPrompt || 'Untitled', cwd: s.cwd, updatedAt: s.lastModified }));
+  }
+  async changedAt(chat) { const { getSessionInfo } = await this.sdk; return (await getSessionInfo(chat.session, { dir: chat.cwd }))?.lastModified || 0; }
+  async readHistory(h) {
+    const { getSessionMessages } = await this.sdk; const items = [];
+    const tidy = t => t.replace(/<system-reminder[^>]*>[\s\S]*?<\/system-reminder[^>]*>/g, '').replace(/<\/?(command-[a-z]+|local-command-[a-z]+)>/g, ' ').trim();
+    for (const m of (await getSessionMessages(h.id, h.cwd ? { dir: h.cwd } : {})).slice(-400)) {
+      if (m.type === 'system') continue;
+      const c = m.message?.content; const blocks = typeof c === 'string' ? [{ type: 'text', text: c }] : c || [];
+      blocks.forEach((b, n) => {
+        if (b.type === 'text' && tidy(b.text)) items.push({ id: `${m.uuid}:${n}`, kind: m.type, text: tidy(b.text) });
+        if (b.type === 'tool_use') items.push({ id: b.id, kind: 'tool', title: describe(b.name, b.input), detail: cap(detail(b.name, b.input), 4000), status: 'done' });
+      });
+    }
+    return items;
+  }
+}
+module.exports = { Claude };
