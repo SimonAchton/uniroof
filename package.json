@@ -1,6 +1,6 @@
 {
-  "name": "switchboard",
-  "productName": "Switchboard",
+  "name": "trilume",
+  "productName": "Trilume",
   "version": "0.1.0",
   "private": true,
   "description": "Claude and GPT chats in one window, able to message each other",

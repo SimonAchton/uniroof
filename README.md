@@ -1,6 +1,6 @@
-# Switchboard
+# Trilume
 
-A Windows desktop app that puts Claude and GPT in one window.
+A Windows desktop app that puts Claude, GPT and other coding agents in one window.
 
 - All your chats in one list, whichever AI they use. Chats can message each other.
 - Each message goes to the model that fits it best, or costs least: quick questions to small models, hard work to the strongest ones. See [docs/MODEL_ROUTING.md](docs/MODEL_ROUTING.md).
@@ -8,8 +8,9 @@ A Windows desktop app that puts Claude and GPT in one window.
 - You can bring in chats you already have in Claude Code and Codex.
 - Usage for both subscriptions, several sign-ins per AI, a context meter for each chat, and a count of running agents.
 - A browser pane, a terminal and a file view, in light and dark.
+- Other coding agents as chats: Gemini, Antigravity, GitHub Copilot, Cursor, Qwen, Goose, OpenCode and any other agent that speaks the [Agent Client Protocol](https://agentclientprotocol.com). Turn them on under the model menu, "Coding agents…".
 
-Both AIs run through their makers' own programs, signed in with your own accounts: Claude through the Claude Agent SDK, GPT through `codex app-server`. The app never reads or stores passwords or tokens.
+Claude and GPT run through their makers' own programs, signed in with your own accounts: Claude through the Claude Agent SDK, GPT through `codex app-server`. The app never reads or stores passwords or tokens.
 
 ## Run it
 
@@ -20,7 +21,9 @@ npm install
 npm start
 ```
 
-Package it for Windows with `node build.cjs`. The app goes to `dist/Switchboard-win32-x64/`.
+For another coding agent, install its own program and sign in to it once; the app finds it on your PATH. Gemini CLI now serves paid API keys and Code Assist only; with a Google account use Antigravity CLI (`agy`).
+
+Package it for Windows with `node build.cjs`. The app goes to `dist/Trilume-win32-x64/`.
 
 ## Tests
 

@@ -2,10 +2,10 @@
 // Opens the real window with throwaway data. Used by ui-chat.cjs and ui-project.cjs. Run: electron test/ui-chat.cjs <shots folder>
 const path=require('node:path'),fs=require('node:fs'),os=require('node:os'); const out=path.resolve(process.argv.at(-1)); fs.mkdirSync(out,{recursive:true});
 module.exports=(name,run,limit=100000,seed)=>{
-  const dir=(fs.mkdirSync(path.join(__dirname,'..','dist'),{recursive:true}),fs.mkdtempSync(path.join(__dirname,'..','dist','test-'))); process.env.SWITCHBOARD_DATA=path.join(dir,'data'); fs.mkdirSync(path.join(dir,'docs')); const {app,BrowserWindow,nativeTheme}=require('electron'); app.setPath('documents',path.join(dir,'docs')); app.commandLine.appendSwitch('disable-features','CalculateNativeWinOcclusion'); app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
+  const dir=(fs.mkdirSync(path.join(__dirname,'..','dist'),{recursive:true}),fs.mkdtempSync(path.join(__dirname,'..','dist','test-'))); process.env.TRILUME_DATA=path.join(dir,'data'); fs.mkdirSync(path.join(dir,'docs')); const {app,BrowserWindow,nativeTheme}=require('electron'); app.setPath('documents',path.join(dir,'docs')); app.commandLine.appendSwitch('disable-features','CalculateNativeWinOcclusion'); app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
   const file=path.join(out,name+'.txt'); fs.writeFileSync(file,''); const log=(...a)=>fs.appendFileSync(file,a.join(' ')+'\n'); const wait=ms=>new Promise(r=>setTimeout(r,ms)); let bad=0;
   const quit=()=>{log(bad?`FAILED ${bad}`:'ALL PASSED');fs.writeFileSync(path.join(out,name+'.dir'),dir);app.quit();setTimeout(()=>app.exit(bad?1:0),1500)}; setTimeout(()=>{bad++;log('TIMEOUT');quit()},limit);
-  seed?.(process.env.SWITCHBOARD_DATA); require('../src/main.cjs');
+  seed?.(process.env.TRILUME_DATA); require('../src/main.cjs');
   app.whenReady().then(async()=>{let w;while(!(w=BrowserWindow.getAllWindows()[0])||w.webContents.isLoading())await wait(100);
     w.webContents.on('console-message',e=>{if(e.level==='error'){bad++;log('page error',e.message,e.sourceId,e.lineNumber)}});
     const js=c=>w.webContents.executeJavaScript(`(async()=>{${c}})()`);

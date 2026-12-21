@@ -1,0 +1,26 @@
+'use strict';
+// Other coding agents over ACP, using the stand-in agent in fake-acp.cjs: add it, chat, permission, model and mode, context, sign-in error, the agents card.
+const path = require('node:path'); const fake = path.join(__dirname, 'fake-acp.cjs').replace(/\\/g, '/');
+require('./window.cjs')('agents', async t => { const { w, js, shot, check, until, say, log, nativeTheme } = t; w.setSize(1200, 760); nativeTheme.themeSource = 'light';
+  const list = await js(`return await call('addAgent', 'Fake agent', ${JSON.stringify(`node "${fake}"`)})`); const a = list.find(x => x.name === 'Fake agent');
+  check('added and turned on', a && a.found && a.on && a.custom); check('known agents listed', list.some(x => x.id === 'gemini') && list.some(x => x.id === 'agy'));
+  await js(`window.A=${JSON.stringify(a.id)}; const c=await call('create',{}); await call('update',c.id,{ai:A}); open(c.id)`);
+  await until(`chat()?.ai===A`); check('picker names the agent', await js(`return document.querySelector('.pick-model')?.textContent.includes('Fake agent')`));
+  await say('hello there');
+  check('asks permission', await until(`S.items.some(i=>i.kind==='ask'&&i.state==='open')`)); check('card names the agent', await js(`return document.querySelector('#log .card h3')?.textContent.includes('Fake agent wants to Write notes.txt')`));
+  await shot('a1-permission'); await js(`[...document.querySelectorAll('#log .card button')].find(b=>b.textContent==='Allow once').click()`);
+  check('answered', await until(`!chat().busy && S.items.some(i=>i.final)`)); const ans = () => js(`return S.items.filter(i=>i.final).at(-1)?.text||''`); let s = await ans(); log('   answer:', s);
+  check('got permission', /Permission ok\./.test(s)); check('chat-to-chat tools reached it', /Tools: trilume/.test(s)); check('first message carries the guide', /with guide/.test(s));
+  check('tool shown done', await js(`return S.items.some(i=>i.kind==='tool'&&i.id==='t1'&&i.status==='done')`)); check('plan shown', await js(`return S.items.some(i=>i.kind==='todo'&&i.steps?.length===2)`));
+  check('thinking shown', await js(`return S.items.some(i=>i.kind==='thinking')`)); check('context reading', await js(`return chat().ctx?.used===52000 && chat().ctx?.max===200000`));
+  check('models learnt', await until(`(S.models[A]||[]).some(m=>m.id==='fake-flash')`, 8000));
+  await js(`document.querySelector('.pick-model').click()`); await t.wait(300); check('menu lists its models', await js(`return $('menu').innerText.includes('Fake Flash') && $('menu').innerText.includes('Coding agents…')`)); await shot('a2-menu'); await js('closeMenu()');
+  await js(`await call('update', S.cur, {model:'fake-flash', mode:'plan'})`); await say('second'); await until(`S.items.some(i=>i.kind==='ask'&&i.state==='open')`); await js(`[...document.querySelectorAll('#log .card button')].find(b=>b.textContent==='Decline').click()`);
+  await until(`!chat().busy && S.items.filter(i=>i.final).length===2`); s = await ans(); log('   answer:', s); check('model and mode passed', /Model fake-flash, mode plan/.test(s)); check('same session, guide once', /Said 2: plain/.test(s));
+  await js(`await call('update', S.cur, {mode:'full'})`); await say('third'); await until(`!chat().busy && S.items.filter(i=>i.final).length===3`); s = await ans(); log('   answer:', s);
+  check('full access allows by itself', /mode yolo/.test(s) && /Permission ok\./.test(s));
+  await say('sign me out'); await until(`S.items.some(i=>i.kind==='error')`); await until(`!chat().busy`); const err = await js(`return S.items.filter(i=>i.kind==='error').at(-1)?.text||document.querySelector('#log .error')?.textContent||''`); log('   error:', err); check('sign-in error is plain', /not signed in/.test(err));
+  await js(`agentsCard()`); await t.wait(400); check('card lists agents', await js(`return document.querySelectorAll('dialog .arow').length>=12`)); await shot('a3-agents-light');
+  nativeTheme.themeSource = 'dark'; await shot('a4-agents-dark'); await js(`document.querySelector('dialog[open]').close()`); nativeTheme.themeSource = 'light';
+  const left = await js(`return await call('removeAgent', A)`); check('removed', !left.some(x => x.id === a.id));
+}, 150000);

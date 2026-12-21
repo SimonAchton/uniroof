@@ -1,4 +1,4 @@
-# How Switchboard picks a model (researched 21 Dec 2026, updated the same evening for Opus 5.6)
+# How Trilume picks a model (researched 21 Dec 2026, updated the same evening for Opus 5.6)
 
 ## Update: Opus 5.6 and Sonnet 5.6 (released 21 Dec 2026)
 The app asks for "opus" and "sonnet", which the bundled Claude program (0.3.354) now maps to Opus 5.6 and Sonnet 5.6. Changes, from Anthropic's launch post (https://www.anthropic.com/claude-opus-5-6-and-sonnet-5-6; maker's own runs at highest effort, no independent check yet):

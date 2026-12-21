@@ -95,6 +95,7 @@ class Router {
 
   // --- tables -> a real model ---
   async pick(p, kind, level, chat) {
+    if (!TABLE[p]) { const m = (await this.list(p, chat) || []).find(x => x.id === chat?.model); return { model: m?.id || null, name: m?.name || this.hub.providers[p]?.name || p, effort: null }; } // another agent: its own choice unless the user picked a model
     const [family, effort] = (TABLE[p][kind] || TABLE[p].any)[level - 1]; const all = await this.list(p, chat) || [];
     if (p === 'claude') { const m = all.find(x => x.id === family); return { model: family, name: m?.name || family[0].toUpperCase() + family.slice(1), effort }; }
     const ver = m => parseFloat((m.id.match(/gpt-([\d.]+)/) || [])[1]) || 0;

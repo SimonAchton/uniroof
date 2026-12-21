@@ -1,7 +1,7 @@
 'use strict';
 const fs = require('node:fs');
 // Both programs run with the user's own sign-in. Drop inherited Claude/Anthropic/OpenAI variables so that
-// starting Switchboard from inside another agent, or having an API key set, never changes who pays for a chat.
+// starting Trilume from inside another agent, or having an API key set, never changes who pays for a chat.
 function cleanEnv() {
   const env = { ...process.env };
   for (const k of Object.keys(env)) if (/^(CLAUDE|ANTHROPIC|OPENAI|CODEX|ELECTRON_)/i.test(k)) delete env[k];

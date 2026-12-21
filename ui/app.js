@@ -15,7 +15,7 @@ function el(spec, props, ...kids) {
 }
 const call = (...a) => api.call(...a).catch(e => { toast(e.message); throw e; });
 let toastTimer; function toast(t) { $('toast').textContent = t; $('toast').hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => { $('toast').hidden = true; }, 5000); }
-const chat = () => S.chats.get(S.cur); const who = c => c?.provider || c?.ai || 'any'; // style of a chat; 'any' until an AI is chosen
+const chat = () => S.chats.get(S.cur); const who = c => { const p = c?.provider || c?.ai; return !p ? 'any' : p === 'claude' || p === 'gpt' ? p : 'agent'; }; // style of a chat; 'any' until an AI is chosen
 // The dot before a chat shows its state, not its AI: working (pulsing), needs you, finished and not yet read.
 const STATES = { need: 'Needs your input', work: 'Working', done: 'Finished, not read yet' };
 const stateOf = c => c.waiting ? 'need' : c.busy ? 'work' : c.unread && c.id !== S.cur ? 'done' : '';
@@ -47,7 +47,7 @@ function drawList() {
   const section = t => { if (t !== head) { head = t; out.push(el('h2', {}, t)); } };
   $('tabChats').ariaSelected = String(S.tab === 'chats'); $('tabEarlier').ariaSelected = String(S.tab === 'earlier');
   const more = (name, run) => el('button.more', { 'aria-label': `Options for ${name}`, onclick: run }, icon('ellipsis'));
-  const row = (c, child) => el(`div.row.${who(c)}${child ? '.child' : ''}${c.id === S.cur ? '.on' : ''}${c.unread && c.id !== S.cur ? '.unread' : ''}`, { oncontextmenu: e => chatMenu(e, c) },
+  const row = (c, child) => el(`div.row.${who(c)}${child ? '.child' : ''}${c.id === S.cur ? '.on' : ''}${c.unread && c.id !== S.cur ? '.unread' : ''}`, { 'data-k': c.id, 'data-s': stateOf(c), oncontextmenu: e => chatMenu(e, c) },
     el('button.open', { onclick: () => open(c.id), title: [c.title, STATES[stateOf(c)], NAMES[c.provider]].filter(Boolean).join(' · ') }, dot(c), el('span.name', {}, c.title), c.archived ? el('span.tag', {}, 'Archived') : c.parent ? el('span.tag', {}, 'Helper') : null),
     more(c.title, e => chatMenu(e, c)));
   const shown = c => (!c.parent || c.busy || c.waiting || c.id === S.cur) && (q ? c.title.toLowerCase().includes(q) : !c.archived);
@@ -55,7 +55,7 @@ function drawList() {
     for (const p of [...S.projects.values()].sort((a, b) => a.name.localeCompare(b.name))) {
       const kids = everyone(p.id).filter(shown).sort((a, b) => (b.role === 'manager') - (a.role === 'manager') || b.updatedAt - a.updatedAt); if (q && !kids.length && !p.name.toLowerCase().includes(q)) continue;
       const shut = p.collapsed && !q; const need = everyone(p.id).some(c => c.waiting); section('Projects');
-      out.push(el(`div.row.proj${p.id === S.proj ? '.on' : ''}${kids.some(c => c.unread) ? '.unread' : ''}`, { oncontextmenu: e => projectMenu(e, p) },
+      out.push(el(`div.row.proj${p.id === S.proj ? '.on' : ''}${kids.some(c => c.unread) ? '.unread' : ''}`, { 'data-k': 'p' + p.id, oncontextmenu: e => projectMenu(e, p) },
         el('button.fold', { 'aria-expanded': String(!shut), 'aria-label': `Chats in ${p.name}`, onclick: () => call('updateProject', p.id, { collapsed: !p.collapsed }) }, icon('chevron-right')),
         el('button.open', { onclick: () => openProject(p.id) }, el('span.name', {}, p.name), need && shut ? el('span.tag.need', {}, 'Needs you') : shut && kids.length ? el('span.tag', {}, String(kids.length)) : null),
         more(p.name, e => projectMenu(e, p))), ...(shut ? [] : kids.map(c => row(c, true))));
@@ -69,7 +69,7 @@ function drawList() {
     for (const h of rows) { section(when(h.updatedAt)); out.push(el(`div.row${S.preview?.id === h.id ? '.on' : ''}`, {}, el(`button.open.${h.provider}`, { onclick: () => preview(h), title: `${NAMES[h.provider]} · ${h.title}\n${h.cwd || ''}` }, el('i'), el('span.name', {}, h.title)))); }
     if (!rows.length) out.push(el('p.empty', {}, 'Nothing found.'));
   }
-  box.replaceChildren(...out); box.scrollTop = top;
+  glide(box, S.tab + '|' + q, () => { box.replaceChildren(...out); box.scrollTop = top; });
 }
 async function refresh(p) {
   S.accounts[p] = await api.call('accounts', p).catch(() => []); const on = inUse(p); S.status[p] = await api.call('status', p).catch(e => ({ signedIn: false, error: e.message })); S.looks[p][on] = { ...S.looks[p][on], ...S.status[p] }; S.usage[p] = S.looks[p][on].usage || S.accounts[p].find(a => a.active)?.usage; drawUsage(); if (S.status[p].signedIn) api.call('refreshUsage', p).catch(() => {}); api.call('models', p).then(m => { S.models[p] = m; if (chat()) drawBar(); }).catch(() => {});
@@ -98,7 +98,7 @@ function chatMenu(e, c) {
   menu(at, [
     { name: 'Rename', run: () => rename(c) }, { name: c.pinned ? 'Unpin' : 'Pin to top', run: () => call('update', c.id, { pinned: !c.pinned }) },
     !c.parent && c.role !== 'manager' && (c.projectId || S.projects.size) ? move : null, { name: 'Open chat folder', run: () => call('openFolder', c.cwd) }, !c.session && !c.busy && !c.copyOf && !(c.id === S.cur && S.items.length) ? { name: 'Work in a separate copy', note: 'Own git branch and folder, so chats do not write over each other', run: () => call('separate', c.id) } : null, { name: c.archived ? 'Move back to chats' : 'Archive', run: () => call('update', c.id, { archived: !c.archived }) },
-    { name: 'Delete…', bad: true, run: () => dialogBox(`Delete "${c.title}"?`, c.linked ? 'This removes it from Switchboard only. The original in the other app stays.' : 'This removes the chat from Switchboard for good.' + (c.copyOf ? ` Its separate copy of the folder and the branch ${c.branch} stay.` : ''), null, 'Delete', () => call('remove', c.id)) },
+    { name: 'Delete…', bad: true, run: () => dialogBox(`Delete "${c.title}"?`, c.linked ? 'This removes it from Trilume only. The original in the other app stays.' : 'This removes the chat from Trilume for good.' + (c.copyOf ? ` Its separate copy of the folder and the branch ${c.branch} stay.` : ''), null, 'Delete', () => call('remove', c.id)) },
   ]);
 }
 function sheet(d) { d.addEventListener('close', () => { covering(); setTimeout(() => d.remove(), 260); }); document.body.append(d); d.showModal(); covering(); return d; }
@@ -165,7 +165,7 @@ function place(item, fresh) { // add at the end; neighbouring steps share one fo
 }
 function drawLog() {
   nodes.clear(); const log = $('log'); log.replaceChildren(); const c = S.preview || chat();
-  if (!c && !S.proj) { log.append(el('div.hello', {}, el('h2', {}, 'What do you need?'), el('p', {}, 'Start a chat and Switchboard picks Claude or GPT for you, or make a project to keep several chats together.'), el('div.go', {}, el('button.btn.main', { onclick: () => create() }, 'New chat'), el('button.btn', { onclick: newProject }, 'New project')))); return; }
+  if (!c && !S.proj) { log.append(el('div.hello', {}, el('h2', {}, 'What do you need?'), el('p', {}, 'Start a chat and Trilume picks Claude or GPT for you, or make a project to keep several chats together.'), el('div.go', {}, el('button.btn.main', { onclick: () => create() }, 'New chat'), el('button.btn', { onclick: newProject }, 'New project')))); return; }
   const skip = Math.max(0, S.items.length - S.shown);
   if (skip) log.append(el('button.fold', { onclick: () => { const s = $('scroll'); const from = s.scrollHeight - s.scrollTop; S.shown += 300; drawLog(); s.scrollTop = s.scrollHeight - from; } }, `Show earlier messages (${skip})`));
   for (const i of S.items.slice(skip)) place(i);
@@ -174,7 +174,7 @@ function drawLog() {
 }
 function typing() {
   const log = $('log'); log.querySelectorAll('.typing').forEach(x => x.remove()); const c = chat(); drawStrip();
-  const line = (p, t) => log.append(el(`div.typing.${p}`, {}, el('i.busy'), t)); const doing = c => c.choosing ? 'Choosing a model' : `${c.run?.name || NAMES[c.provider] || 'AI'} is working`;
+  const line = (p, t) => log.append(el(`div.typing.${p}`, {}, el('i.busy'), el('span.shine', {}, t))); const doing = c => c.choosing ? 'Choosing a model' : `${c.run?.name || NAMES[c.provider] || 'AI'} is working`;
   if (S.proj) { for (const c of everyone(S.proj)) if (c.busy && !c.waiting) line(who(c), `${c.title}: ${doing(c)}`); if (S.finding) line('any', 'Finding the right chat'); return; }
   if (S.preview || !c?.busy || c.waiting) return;
   const last = S.items.at(-1); if (last?.live && last.kind === 'assistant') return;
@@ -236,11 +236,11 @@ async function paste(e) { const imgs = [...e.clipboardData.items].filter(i => i.
 const attachBtn = () => iconBtn('plus', 'Attach files', async () => attach(await call('pickFiles')));
 const sendBtn = end => el(`button.send${end ? '.end' : ''}`, { onclick: send, title: 'Send (Enter)', 'aria-label': 'Send' }, icon('arrow-up'));
 function drawBar() {
-  const c = chat(); if (!c || !bar) return; const list = p => (S.models[p] || []).filter(m => m.id !== 'default'); const m = c.model ? list(c.ai).find(x => x.id === c.model) : null; const efforts = m?.efforts || []; box.className = `box ${who(c)}`;
-  const set = patch => call('update', c.id, patch); const name = c.model ? m?.name || c.model : c.ai ? `Automatic, ${NAMES[c.ai]} only` : 'Automatic';
+  const c = chat(); if (!c || !bar) return; const list = p => (S.models[p] || []).filter(m => m.id !== 'default'); const m = c.model ? list(c.ai).find(x => x.id === c.model) : null; const efforts = m?.efforts || []; box.className = `box ${who(c)}${c.busy && !c.waiting ? ' glow' : ''}`; /* the glow: an AI is working on this chat */
+  const set = patch => call('update', c.id, patch); const name = c.model ? m?.name || c.model : isAgent(c.ai) ? NAMES[c.ai] : c.ai ? `Automatic, ${NAMES[c.ai]} only` : 'Automatic';
   const auto = (ai, n, note) => ({ name: n, note, on: !c.model && c.ai === ai, run: () => set({ ai, model: null, effort: null }) });
   const pickModel = e => menu(e.currentTarget, [auto(null, 'Automatic', 'Picks the AI, model and thinking time that fit each message.'), auto('claude', 'Automatic, Claude only'), auto('gpt', 'Automatic, GPT only'),
-    ...['claude', 'gpt'].flatMap(p => list(p).length ? [{ head: NAMES[p] }, ...list(p).map(x => ({ name: x.name, note: x.note, on: x === m, run: () => set({ ai: p, model: x.id, effort: x.efforts.includes(c.effort) ? c.effort : null }) }))] : [])]);
+    ...['claude', 'gpt'].flatMap(p => list(p).length ? [{ head: NAMES[p] }, ...list(p).map(x => ({ name: x.name, note: x.note, on: x === m, run: () => set({ ai: p, model: x.id, effort: x.efforts.includes(c.effort) ? c.effort : null }) }))] : []), ...agentEntries(c, list, set)]);
   const full = contextButton(c);
   bar.replaceChildren(...some([attachBtn(),
     el('button.pick-model', { title: ['Model', ...['claude', 'gpt'].filter(p => many(p) && (!c.ai || c.ai === p)).map(p => `${NAMES[p]} account: ${accName(p, accFor(p, c))}`)].join('\n'), onclick: pickModel }, name),
@@ -314,7 +314,22 @@ async function open(id) {
   api.call('setting', 'last', { chat: id }); show();
   if (S.chats.get(id)?.linked && await api.call('sync', id).catch(() => false) && S.cur === id) { S.items = await call('items', id); drawLog(); toEnd(); } // written to in the other app meanwhile
 }
-function show() { drawList(); drawHead(); drawLog(); drawDock(); drawPanes(); toEnd(); }
+function show() { const from = S.shownKey; S.shownKey = S.cur || S.proj; drawList(); drawHead(); drawLog(); drawDock(); drawPanes(); toEnd(); if (from && from !== S.shownKey) enter($('scroll')); }
+// --- motion: short, eased, never in the way; none when Windows is set to reduce animations ---
+const calm = matchMedia('(prefers-reduced-motion: reduce)'); const GLIDE = 'cubic-bezier(.32, .72, 0, 1)';
+function enter(n) { if (!calm.matches) n.animate([{ opacity: 0, translate: '0 8px' }, { opacity: 1, translate: '0 0' }], { duration: 300, easing: GLIDE }); }
+// Rows that move slide to their new place, new rows fade in, and a dot that turns "needs you" or "finished" pops once.
+function glide(box, key, redraw) {
+  const same = !calm.matches && box.dataset.key === key; const before = new Map(); const was = new Map();
+  if (same) for (const r of box.querySelectorAll('[data-k]')) { before.set(r.dataset.k, r.getBoundingClientRect().top); was.set(r.dataset.k, r.dataset.s); }
+  redraw(); box.dataset.key = key; if (!same) return;
+  for (const r of box.querySelectorAll('[data-k]')) {
+    const k = r.dataset.k; const y = before.get(k); const top = r.getBoundingClientRect().top;
+    if (y === undefined) r.animate([{ opacity: 0, scale: .97 }, { opacity: 1, scale: 1 }], { duration: 280, easing: GLIDE });
+    else if (Math.abs(y - top) > 1) r.animate([{ translate: `0 ${y - top}px` }, { translate: '0 0' }], { duration: 420, easing: GLIDE });
+    if (y !== undefined && r.dataset.s && r.dataset.s !== was.get(k) && r.dataset.s !== 'work') r.querySelector('i.dot')?.animate([{ scale: .3 }, { scale: 1.35 }, { scale: 1 }], { duration: 460, easing: GLIDE });
+  }
+}
 async function preview(h) {
   S.cur = null; S.proj = null; S.preview = h; S.items = []; S.shown = 150; show(); $('log').replaceChildren(el('p.note', {}, 'Opening…'));
   try { const items = await call('readHistory', h); if (S.preview !== h) return; S.items = items; drawLog(); toEnd(); } catch { if (S.preview === h) $('log').replaceChildren(el('p.note', {}, 'This chat could not be opened.')); }
@@ -336,6 +351,8 @@ function event(e) {
   else if (e.type === 'item') { if (e.item.kind === 'tool' && !e.item.live) changed(e.chatId); if (e.chatId === S.cur) upsert(e.item); else if (S.proj && S.chats.get(e.chatId)?.projectId === S.proj && inFeed(e.item)) upsert({ ...e.item, chatId: e.chatId }); }
   else if (e.type === 'delta') { if (e.chatId === S.cur) delta(e.itemId, e.text); }
   else if (e.type === 'usage') { const id = e.account || inUse(e.provider); (S.looks[e.provider][id] ||= {}).usage = e.usage; if (id === inUse(e.provider)) S.usage[e.provider] = e.usage; drawUsage(); }
+  else if (e.type === 'models') api.call('models', e.provider).then(m => { S.models[e.provider] = m; if (chat()) drawBar(); }).catch(() => {});
+  else if (e.type === 'agents') { learnAgents(e.list); if (chat()) drawBar(); }
   else if (e.type === 'accounts') { S.accounts[e.provider] = e.list; refresh(e.provider); if (S.proj) drawHead(); }
   else if (e.type === 'open') open(e.id);
   else paneEvent(e);
@@ -353,6 +370,6 @@ addEventListener('DOMContentLoaded', async () => {
     if (e.key === 'Escape') { if (!$('menu').hidden) closeMenu(); else if (popKind) closePopover(); else if (chat()?.busy && !document.querySelector('dialog[open]')) call('stop', S.cur); }
     else if (e.ctrlKey && k === 'b') does(toggleBar); else if (e.ctrlKey && k === 'k') does(() => { document.body.classList.contains('noside') && toggleBar(); $('search').focus(); $('search').select(); }); else if (e.ctrlKey && k === 'n') does(() => create(S.proj || chat()?.projectId || null));
   });
-  const i = await call('init'); S.settings = i.settings; S.home = i.home; for (const c of i.chats) S.chats.set(c.id, c); for (const p of i.projects) S.projects.set(p.id, p); startPanes(i.settings); drawAgents(); drawUsage();
+  const i = await call('init'); S.settings = i.settings; S.home = i.home; for (const c of i.chats) S.chats.set(c.id, c); for (const p of i.projects) S.projects.set(p.id, p); learnAgents(i.agents || []); startPanes(i.settings); drawAgents(); drawUsage();
   const l = i.settings.last || {}; if (S.chats.has(l.chat)) open(l.chat); else if (S.projects.has(l.project)) openProject(l.project); else show(); refresh('claude'); refresh('gpt');
 });

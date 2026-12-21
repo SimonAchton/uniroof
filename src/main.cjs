@@ -1,21 +1,23 @@
 'use strict';
 const { app, BrowserWindow, ipcMain, dialog, shell, Notification, nativeTheme, Menu } = require('electron');
 const path = require('node:path'); const fs = require('node:fs'); const { execFile } = require('node:child_process'); const os = require('node:os'); const { pathToFileURL } = require('node:url');
-const DATA = process.env.SWITCHBOARD_DATA || path.join(os.homedir(), '.switchboard');
-app.setPath('userData', path.join(DATA, 'window')); app.setAppUserModelId('Switchboard');
-const { Store } = require('./store.cjs'); const { Hub, NAMES, uid } = require('./hub.cjs'); const { Claude } = require('./claude.cjs'); const { Codex } = require('./codex.cjs'); const { PeerHttp } = require('./mcp-http.cjs'); const { Accounts } = require('./accounts.cjs'); const { Router } = require('./router.cjs'); const { Terminals } = require('./panes/terminal.cjs'); const { Browser } = require('./panes/browser.cjs'); const files = require('./panes/files.cjs');
+// The app was called Switchboard until 21 Dec 2026: its folders keep being used until ones with the new name exist, so no chat loses its path.
+const prefer = (now, was) => fs.existsSync(now) || !fs.existsSync(was) ? now : was;
+const DATA = process.env.TRILUME_DATA || prefer(path.join(os.homedir(), '.trilume'), path.join(os.homedir(), '.switchboard'));
+app.setPath('userData', path.join(DATA, 'window')); app.setAppUserModelId('Trilume');
+const { Store } = require('./store.cjs'); const { Hub, NAMES, uid } = require('./hub.cjs'); const { Claude } = require('./claude.cjs'); const { Codex } = require('./codex.cjs'); const { PeerHttp } = require('./mcp-http.cjs'); const { Acp } = require('./acp.cjs'); const agentKit = require('./agents.cjs'); const { Accounts } = require('./accounts.cjs'); const { Router } = require('./router.cjs'); const { Terminals } = require('./panes/terminal.cjs'); const { Browser } = require('./panes/browser.cjs'); const files = require('./panes/files.cjs');
 
 let win, hub, peer;
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
   app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
-  app.whenReady().then(start).catch(e => { dialog.showErrorBox('Switchboard could not start', e.stack || e.message); app.quit(); });
+  app.whenReady().then(start).catch(e => { dialog.showErrorBox('Trilume could not start', e.stack || e.message); app.quit(); });
 }
 
 async function start() {
   hub = new Hub(new Store(DATA)); peer = new PeerHttp(hub); await peer.start();
   const own = path.join(DATA, 'accounts'); hub.providers = { claude: new Accounts(hub, 'claude', own, a => new Claude(hub, DATA, a)), gpt: new Accounts(hub, 'gpt', own, a => new Codex(hub, peer, a)) };
-  Accounts.tidy(own, hub.providers); hub.router = new Router(hub);
+  Accounts.tidy(own, hub.providers); hub.router = new Router(hub); for (const a of agentKit.catalogue(hub.store.data.settings)) addAgent(a);
   hub.terminals = new Terminals(hub); hub.browser = new Browser(hub, () => win); hub.on('closed', id => { hub.terminals.closeOwner(id); hub.browser.close(id); });
   nativeTheme.themeSource = hub.store.data.settings.theme || 'system';
   hub.on('event', e => { if (win && !win.isDestroyed()) win.webContents.send('event', e); });
@@ -23,7 +25,7 @@ async function start() {
   hub.on('turn-end', (c, r) => { if (!r.stopped) notify(c, r.error ? 'Something went wrong' : 'Finished'); });
   Menu.setApplicationMenu(Menu.buildFromTemplate([{ role: 'editMenu' }, { label: 'View', submenu: [{ role: 'reload' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { role: 'resetZoom' }, { role: 'togglefullscreen' }, { role: 'toggleDevTools' }] }]));
   const b = hub.store.data.settings.bounds || { width: 1280, height: 860 };
-  win = new BrowserWindow({ ...b, minWidth: 720, minHeight: 480, title: 'Switchboard', autoHideMenuBar: true, titleBarStyle: 'hidden', titleBarOverlay: overlay(), icon: path.join(__dirname, '..', 'ui', 'icon.ico'),
+  win = new BrowserWindow({ ...b, minWidth: 720, minHeight: 480, title: 'Trilume', autoHideMenuBar: true, titleBarStyle: 'hidden', titleBarOverlay: overlay(), icon: path.join(__dirname, '..', 'ui', 'icon.ico'),
     backgroundColor: overlay().color, webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false } });
   nativeTheme.on('updated', () => { win.setTitleBarOverlay(overlay()); win.setBackgroundColor(overlay().color); });
   const page = pathToFileURL(path.join(__dirname, '..', 'ui', 'index.html')).href;
@@ -41,7 +43,7 @@ app.on('window-all-closed', () => app.quit());
 // Everything is saved and every program we started is ended, then the process stops at once: waiting for Windows to tidy up shells can hang and would block the next start.
 let leaving = false;
 app.on('will-quit', async e => {
-  if (!hub || leaving) return; leaving = true; e.preventDefault(); hub.store.flush(); const pids = [...hub.providers.gpt.pids(), ...hub.terminals.pids()].filter(Boolean);
+  if (!hub || leaving) return; leaving = true; e.preventDefault(); hub.store.flush(); const pids = [...hub.providers.gpt.pids(), ...hub.terminals.pids(), ...Object.values(hub.providers).filter(x => x instanceof Acp).flatMap(x => x.pids())].filter(Boolean);
   const kill = pids.length ? new Promise(r => execFile('taskkill', ['/f', '/t', ...pids.flatMap(p => ['/pid', String(p)])], { windowsHide: true }, r)) : null;
   hub.providers.claude.closeAll(); peer.stop(); await Promise.race([Promise.all([kill, ...hub.browser.sessions().map(s => { s.flushStorageData(); return s.cookies.flushStore(); })]).catch(() => {}), new Promise(r => setTimeout(r, 3000))]);
   hub.store.flush(); process.kill(process.pid);
@@ -53,7 +55,14 @@ function notify(c, body) {
   if (!win || c.parent || win.isFocused() || !Notification.isSupported()) return;
   const n = new Notification({ title: c.title, body: `${NAMES[c.provider]}: ${body}` }); n.on('click', () => { win.show(); win.focus(); win.webContents.send('event', { type: 'open', id: c.id }); }); n.show();
 }
-const folder = () => path.join(app.getPath('documents'), 'Switchboard'); const mode = () => ({ mode: hub.store.data.settings.mode || 'ask' });
+const folder = () => prefer(path.join(app.getPath('documents'), 'Trilume'), path.join(app.getPath('documents'), 'Switchboard')); const mode = () => ({ mode: hub.store.data.settings.mode || 'ask' });
+// Every agent the user could pick gets a provider; none starts a program before a chat uses it.
+function addAgent(a) {
+  const seen = hub.store.data.settings.agentModels ||= {}; NAMES[a.id] = a.name; if (hub.providers[a.id]) { Object.assign(hub.providers[a.id].def, a); hub.providers[a.id].name = a.name; return; }
+  hub.providers[a.id] = new Acp(hub, peer, { ...a, models: seen[a.id] || [] }, x => { seen[a.id] = x.models; hub.store.save(); hub.emit('event', { type: 'models', provider: a.id }); });
+}
+const agentList = () => agentKit.catalogue(hub.store.data.settings).map(a => ({ id: a.id, name: a.name, note: a.note, install: a.install, found: !!a.path, on: a.on, custom: !!a.custom, command: [a.cmd, ...a.args].join(' ') }));
+const toldAgents = () => { hub.store.save(); const l = agentList(); hub.emit('event', { type: 'agents', list: l }); return l; };
 const provider = p => { const x = hub.providers[p]; if (!x) throw new Error('Unknown AI: ' + p); return x; };
 
 const place = owner => hub.chats.find(c => c.id === owner)?.cwd || hub.project(owner).cwd; // panes belong to a chat or a project
@@ -64,7 +73,19 @@ const API = {
   webState: o => hub.browser.state(o), webGo: (o, what, url) => { place(o); return hub.browser.go(o, what, url); }, webPlace: (o, b) => { const z = win.webContents.getZoomFactor(); hub.browser.place(o, b && { x: b.x * z, y: b.y * z, width: b.width * z, height: b.height * z }); }, webPicture: o => hub.browser.picture(o), webFile: (o, rel) => hub.browser.openFile(o, files.inside(place(o), rel)),
   dir: (o, rel) => files.dir(place(o), rel), readFile: (o, rel) => files.read(place(o), rel), findFile: (o, q) => files.find(place(o), q), changes: o => files.changes(place(o)),
   openFile: async (o, rel) => { const f = files.inside(place(o), rel); if (/\.(exe|bat|cmd|com|msi|ps1|vbs|js|jse|wsf|scr|lnk|reg|hta)$/i.test(f)) shell.showItemInFolder(f); else { const e = await shell.openPath(f); if (e) throw new Error(e); } }, showFile: (o, rel) => shell.showItemInFolder(files.inside(place(o), rel)),
-  init: () => ({ chats: hub.list(), projects: hub.projects, settings: hub.store.data.settings, home: path.join(app.getPath('documents'), 'Switchboard') }),
+  agents: () => agentList(),
+  setAgent: (id, on) => { const s = hub.store.data.settings.agents; s.on = s.on.filter(x => x !== id); if (on) { if (!agentList().some(a => a.id === id)) throw new Error('Unknown agent.'); s.on.push(id); } return toldAgents(); },
+  addAgent: (name, command) => {
+    name = String(name || '').trim().slice(0, 30); command = String(command || '').trim(); if (!name || !command) throw new Error('Give the agent a name and the command that starts it in ACP mode.');
+    const s = hub.store.data.settings.agents; const id = 'x-' + uid().slice(0, 6); if (!agentKit.locate(agentKit.split(command)[0])) throw new Error(`No program called ${agentKit.split(command)[0]} was found on this computer.`);
+    s.custom.push({ id, name, command }); s.on.push(id); addAgent(agentKit.catalogue(hub.store.data.settings).find(a => a.id === id)); return toldAgents();
+  },
+  removeAgent: async id => {
+    const s = hub.store.data.settings.agents; if (!s.custom.some(c => c.id === id)) throw new Error('Only an agent you added yourself can be removed. Turn the others off instead.');
+    if (hub.chats.some(c => c.provider === id && hub.state(c.id).busy)) throw new Error('A chat is still working with this agent. Stop it first.');
+    hub.providers[id]?.closeAll(); s.custom = s.custom.filter(c => c.id !== id); s.on = s.on.filter(x => x !== id); return toldAgents();
+  },
+  init: () => ({ agents: agentList(), chats: hub.list(), projects: hub.projects, settings: hub.store.data.settings, home: folder() }),
   setting: (k, v) => { hub.store.data.settings[k] = v; hub.store.save(); if (k === 'theme') nativeTheme.themeSource = v; },
   items: id => { hub.chat(id); return hub.items(id); },
   create: o => hub.view(hub.create({ ...mode(), ai: o.ai, projectId: o.projectId, cwd: o.projectId ? hub.project(o.projectId).cwd : folder() })),

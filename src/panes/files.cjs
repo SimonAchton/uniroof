@@ -25,7 +25,7 @@ const git = (cwd, args, timeout = 15000) => new Promise((ok, bad) => execFile('g
 // A second working folder of the same git project on its own branch, so two chats never write over each other.
 async function separate(cwd, base, id) {
   let root, sub; try { root = (await git(cwd, ['rev-parse', '--show-toplevel'])).trim(); sub = (await git(cwd, ['rev-parse', '--show-prefix'])).trim(); await git(cwd, ['rev-parse', '--verify', 'HEAD']); } catch { throw new Error('This needs a git folder with at least one commit.'); }
-  const to = path.join(base, path.basename(root) + '-' + id); const branch = 'switchboard/' + id; fs.mkdirSync(base, { recursive: true });
+  const to = path.join(base, path.basename(root) + '-' + id); const branch = 'trilume/' + id; fs.mkdirSync(base, { recursive: true });
   try { await git(root, ['worktree', 'add', '-b', branch, to, 'HEAD'], 120000); } catch (e) { throw new Error('Git could not make the copy: ' + String(e.message).split('\n').slice(1).join(' ').trim().slice(0, 300)); }
   return { cwd: path.join(to, sub), branch };
 }

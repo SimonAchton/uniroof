@@ -1,7 +1,7 @@
 'use strict';
 // Starts the finished program itself with a throwaway data folder and uses it: a GPT answer, a terminal, both sign-in states. node test/packaged.cjs <picture folder>
 const {spawn}=require('node:child_process'); const fs=require('node:fs'); const path=require('node:path'); const ROOT=path.join(__dirname,'..'); const OUT=process.argv[2];
-const exe=path.join(ROOT,'dist','Switchboard-win32-x64','Switchboard.exe'); const d=fs.mkdtempSync(path.join(ROOT,'dist','test-')); const cwd=path.join(d,'shop'); fs.mkdirSync(cwd); const env={...process.env,SWITCHBOARD_DATA:path.join(d,'data')}; delete env.ELECTRON_RUN_AS_NODE;
+const exe=path.join(ROOT,'dist','Trilume-win32-x64','Trilume.exe'); const d=fs.mkdtempSync(path.join(ROOT,'dist','test-')); const cwd=path.join(d,'shop'); fs.mkdirSync(cwd); const env={...process.env,TRILUME_DATA:path.join(d,'data')}; delete env.ELECTRON_RUN_AS_NODE;
 const wait=ms=>new Promise(r=>setTimeout(r,ms)); let bad=0; const check=(n,ok,x='')=>{ if(!ok) bad++; console.log(ok?'ok  ':'FAIL',n,ok?'':x); };
 (async()=>{ const p=spawn(exe,['--remote-debugging-port=9377'],{env,stdio:'ignore'}); let gone=false; p.on('exit',()=>gone=true); let page; const t0=Date.now();
   while(!page&&Date.now()-t0<25000){ await wait(250); page=await fetch('http://127.0.0.1:9377/json').then(r=>r.json()).then(l=>l.find(x=>x.type==='page'&&/index\.html/.test(x.url))).catch(()=>null); } check('window opens',!!page); if(!page){ p.kill(); process.exit(1); }
