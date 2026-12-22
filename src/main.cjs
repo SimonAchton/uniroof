@@ -30,7 +30,7 @@ const ticks = p => { const l = p.brief && brief.watch(p.cwd, p.ticks); if (l) { 
 async function start() {
   await fullPath();
   hub = new Hub(new Store(DATA)); hub.ready = new Map(); hub.keeper = new Guard(hub, path.join(DATA, 'blocks')); peer = new PeerHttp(hub); await peer.start(); index = new Index(path.join(DATA, 'search'), process.env.UNIROOF_HISTORY); if (!process.env.UNIROOF_DATA) setTimeout(() => index.update().catch(() => {}), 8000); // builds quietly after start-up
-  const own = path.join(DATA, 'accounts'); program = new Program(DATA); hub.providers = { claude: new Accounts(hub, 'claude', own, a => new Claude(hub, DATA, a, program)), gpt: new Accounts(hub, 'gpt', own, a => new Codex(hub, peer, a)) };
+  require('./pictures.cjs').dir = path.join(DATA, 'attachments', 'earlier'); const own = path.join(DATA, 'accounts'); program = new Program(DATA); hub.providers = { claude: new Accounts(hub, 'claude', own, a => new Claude(hub, DATA, a, program)), gpt: new Accounts(hub, 'gpt', own, a => new Codex(hub, peer, a)) };
   Accounts.tidy(own, hub.providers); hub.router = new Router(hub); for (const a of agentKit.catalogue(hub.store.data.settings)) addAgent(a);
   instructions.extra = c => { const p = c.projectId && hub.projects.find(x => x.id === c.projectId); return p?.brief && brief.state(p.cwd) ? brief.guide(p.name, path.join(p.cwd, brief.DIR), c.role === 'manager', brief.has(p.cwd, 'HUB.md'), brief.page(path.join(DATA, 'hubs'), c, p)) : ''; };
   const guide = instructions.extra; instructions.extra = c => { const l = hub.dirs(c); return guide(c) + blocked(hub.keeper.list(c)) + (l.length ? `\n\nBesides the chat's own folder, the user gave this chat access to these folders:\n${l.map(d => '- ' + d).join('\n')}` : ''); };
@@ -80,7 +80,7 @@ function notify(c, body) {
   if (!win || c.parent || win.isFocused() || !Notification.isSupported()) return;
   const n = new Notification({ title: c.title, body: `${NAMES[c.provider]}: ${body}` }); n.on('click', () => { win.show(); win.focus(); win.webContents.send('event', { type: 'open', id: c.id }); }); n.show();
 }
-const folder = () => prefer(path.join(app.getPath('documents'), 'Uniroof'), path.join(app.getPath('documents'), 'Switchboard')); const mode = () => ({ mode: hub.store.data.settings.mode || 'ask' });
+const folder = () => prefer(path.join(app.getPath('documents'), 'Uniroof'), path.join(app.getPath('documents'), 'Switchboard')); const mode = pid => ({ mode: pid && hub.project(pid).mode || hub.store.data.settings.mode || 'ask' });
 // Every agent the user could pick gets a provider; none starts a program before a chat uses it.
 function addAgent(a) {
   const seen = hub.store.data.settings.agentModels ||= {}; NAMES[a.id] = a.name; if (hub.providers[a.id]) { Object.assign(hub.providers[a.id].def, a); hub.providers[a.id].name = a.name; return; }
@@ -124,7 +124,7 @@ const API = {
   setting: (k, v) => { hub.store.data.settings[k] = v; hub.store.save(); if (k === 'theme') nativeTheme.themeSource = v; },
   items: id => { hub.chat(id); return hub.items(id); },
   create: o => { // from: a chat this one starts out of, so it works in the same place
-    const f = o.from && hub.chat(o.from); const c = hub.create({ ...mode(), ai: o.ai, projectId: f ? f.projectId : o.projectId, cwd: f ? f.cwd : o.projectId ? hub.project(o.projectId).cwd : o.cwd || folder() });
+    const f = o.from && hub.chat(o.from); const c = hub.create({ ...mode(f ? f.projectId : o.projectId), ai: o.ai, projectId: f ? f.projectId : o.projectId, cwd: f ? f.cwd : o.projectId ? hub.project(o.projectId).cwd : o.cwd || folder() });
     if (f) { Object.assign(c, { groupId: f.groupId, dirs: f.dirs, copyOf: f.copyOf, branch: f.branch }); hub.changed(c); } return hub.view(c);
   },
   window: what => act(win, what), quit: () => { sure = true; win.close(); }, createGroup: name => hub.createGroup(name), updateGroup: (id, p) => hub.updateGroup(id, p), removeGroup: id => hub.removeGroup(id),
@@ -161,7 +161,7 @@ const API = {
   // A cheap model reads the project once and writes its map; every later chat saves that search.
   boardDraft: async id => {
     const p = hub.project(id); await brief.add(p.cwd, p.name); const b = await brief.board(p.cwd, p.ticks); const again = !!b.hub?.map.length;
-    const c = hub.create({ ...mode(), title: again ? 'Update the hub' : 'Write the hub', projectId: id, cwd: p.cwd }); hub.sendUser(c.id, brief.draft(b.dir, again), [], { label: { kind: 'coding', level: 2, title: '' } }); return hub.view(c);
+    const c = hub.create({ ...mode(id), title: again ? 'Update the hub' : 'Write the hub', projectId: id, cwd: p.cwd }); hub.sendUser(c.id, brief.draft(b.dir, again), [], { label: { kind: 'coding', level: 2, title: '' } }); return hub.view(c);
   },
   feed: id => hub.feed(id), sendProject: (id, text, files, to) => hub.sendProject(id, text, files, to, mode()), stopProject: id => hub.stopProject(id),
   update: (id, patch) => hub.update(id, patch), remove: id => hub.remove(id), send: (id, text, files) => hub.sendUser(id, text, files), stop: id => hub.stop(id),
@@ -175,13 +175,13 @@ const API = {
     await Promise.all(Object.entries(hub.providers).map(async ([k, p]) => { try { out.rows.push(...(await p.history(400)).filter(h => !used.has(h.id))); } catch (e) { out.errors.push(`${NAMES[k]}: ${e.message}`); } }));
     out.rows.sort((a, b) => b.updatedAt - a.updatedAt); return out;
   },
-  readHistory: h => provider(h.provider).readHistory(h), search: (q, where) => search(hub, index, q, where),
+  readHistory: h => provider(h.provider).readHistory(h, true), search: (q, where) => search(hub, index, q, where),
   // link: continue the original conversation itself. Otherwise a copy is made on the first message and the original stays as it is.
   bringIn: async (h, link, projectId) => {
     if (projectId) hub.project(projectId); const items = (await provider(h.provider).readHistory(h)).map(i => ({ ...i, old: true }));
-    const c = hub.create({ ...mode(), provider: h.provider, ai: h.provider, title: h.title.replace(/\s+/g, ' ').slice(0, 80), cwd: h.cwd, projectId, linked: link, ...(link ? { session: h.id } : { forkFrom: h.id }),
+    const c = hub.create({ ...mode(projectId), provider: h.provider, ai: h.provider, title: h.title.replace(/\s+/g, ' ').slice(0, 80), cwd: h.cwd, projectId, linked: link, ...(link ? { session: h.id } : { forkFrom: h.id }),
       items: [...items, { kind: 'note', old: true, text: link ? 'Linked to the original chat. New messages are added to it in the other app too.' : 'Imported as a copy. The original chat is unchanged.' }] });
-    c.syncedAt = Date.now(); c.updatedAt = h.updatedAt || c.updatedAt; hub.changed(c); return hub.view(c);
+    c.whole = true; c.syncedAt = Date.now(); c.updatedAt = h.updatedAt || c.updatedAt; hub.changed(c); return hub.view(c);
   },
   // A new chat from an earlier Claude Code or Codex chat, with everything up to and including one reply. The original stays as it is.
   branchEarlier: async (h, at, text) => {

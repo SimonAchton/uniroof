@@ -1,0 +1,25 @@
+'use strict';
+// A whole Claude conversation is read back: past the points where it was shortened, without the branch that was left, with its pictures. Uses a made-up file.
+const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),assert=require('node:assert'); const dir=fs.mkdtempSync(path.join(os.tmpdir(),'uniroof-earlier-')); process.env.CLAUDE_CONFIG_DIR=dir;
+let n=0; const ok=(name,v)=>{assert(v,name);n++;console.log('ok ',name)}; const PNG='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+const pictures=require('../src/pictures.cjs'),{Claude}=require('../src/claude.cjs'),{Hub}=require('../src/hub.cjs'),{Store}=require('../src/store.cjs'); pictures.dir=path.join(dir,'kept');
+const row=(uuid,parentUuid,type,content,more={})=>({uuid,parentUuid,type,message:{role:type,content,...(more.mid?{id:more.mid}:{})},...more}); const text=t=>[{type:'text',text:t}];
+const cut=(uuid,logicalParentUuid)=>({uuid,parentUuid:null,logicalParentUuid,type:'system',subtype:'compact_boundary'}); const summary=(uuid,up)=>row(uuid,up,'user','This session is being continued from a previous conversation',{isCompactSummary:true});
+const rows=[{type:'mode',mode:'x'},row('a','0'.slice(1)||null,'user','first question'),row('b','a','assistant',text('first answer'),{mid:'m1'}),row('b2','b','assistant',[{type:'tool_use',id:'t1',name:'Read',input:{file_path:'C:\\pics\\one.png'}}],{mid:'m1'}),
+  row('left','b2','user','a question that was taken back'),row('left2','left','assistant',text('its answer')),
+  row('c','b2','user',[{type:'text',text:'look at this'},{type:'image',source:{type:'base64',media_type:'image/png',data:PNG}}]),row('c1','c','assistant',text('I see a dot')),
+  cut('x','c1'),summary('s','x'),row('d','s','assistant',text('after the first')),{uuid:'q',parentUuid:'d',type:'attachment',attachment:{type:'queued_command',prompt:'said meanwhile',origin:{kind:'human'}}},{uuid:'q2',parentUuid:'q',type:'attachment',attachment:{type:'queued_command',prompt:'<task-notification>x</task-notification>',origin:{kind:'task-notification'}}},
+  row('side','q2','assistant',text('a helper talking'),{isSidechain:true}),row('e','q2','user',[{type:'image',source:{type:'base64',media_type:'image/png',data:PNG}}]),row('f','e','assistant',text('second dot')),
+  cut('y','not in this file'),summary('s2','y'),row('g','s2','user','<task-notification>done</task-notification>'),row('h','g','user','last question'),row('i','h','assistant',text('last answer'))];
+const id='11111111-2222-3333-4444-555555555555',project=path.join(dir,'projects','p'); fs.mkdirSync(project,{recursive:true}); const file=path.join(project,id+'.jsonl'); fs.writeFileSync(file,rows.map(r=>JSON.stringify(r)).join('\n')+'\n{"uuid": broken');
+(async()=>{ const read=Claude.prototype.readHistory; const l=await read.call({},{id}); const say=l.map(i=>i.kind==='note'?'|':i.kind==='tool'?'#':i.text);
+  ok('everything in order, across both shortenings',say.join('/')==='first question/first answer/#/look at this/I see a dot/|/after the first/said meanwhile//second dot/|/last question/last answer');
+  ok('no summary, no helper talk, no notices',!/continued from|helper talking|task-notification|taken back|its answer/.test(JSON.stringify(l)));
+  const pics=l.flatMap(i=>i.files||[]); ok('pictures of the user are kept, the same one once',pics.length===2&&pics[0].path===pics[1].path&&fs.readdirSync(pictures.dir).length===1&&fs.readFileSync(pics[0].path).equals(Buffer.from(PNG,'base64'))); ok('a picture alone is a message',l[8].kind==='user'&&l[8].files.length===1); ok('a picture that was read is shown',l[2].pics[0]==='C:\\pics\\one.png');
+  ok('unknown chat id cannot leave the folder',require('../src/transcript.cjs').find(path.join(dir,'projects'),'../p/'+id)===null);
+  // A linked chat from an earlier version holds only the end; it is completed once, and what was written here since stays.
+  let reads=0; const store=new Store(path.join(dir,'data')); const hub=new Hub(store); const p={changedAt:async()=>1000,readHistory:h=>{reads++;return read.call({},h)},close:async()=>{}}; hub.providers={claude:p,gpt:p}; const c=hub.create({ai:'claude',cwd:dir,items:l.slice(-3).map(i=>({...i,old:true}))}); Object.assign(c,{provider:'claude',linked:true,session:id,syncedAt:1000}); hub.put(c.id,{kind:'user',text:'written here'});
+  ok('completed when opened',await hub.sync(c.id)&&hub.items(c.id).length===l.length+1&&hub.items(c.id)[0].text==='first question'&&hub.items(c.id).at(-1).text==='written here'); ok('only once',!(await hub.sync(c.id))&&reads===1); ok('kept on disk',new Store(path.join(dir,'data')).items(c.id).length===l.length+1);
+  ok('network and web paths are never copied',pictures.keepFile('\\\\server\\x\\a.png')===null&&pictures.keepFile('//server/x/a.png')===null&&pictures.keepFile('a.png')===null);
+  console.log(n+' checks passed'); fs.rmSync(dir,{recursive:true,force:true}); process.exit(0);
+})().catch(e=>{console.log('FAILED:',e.message,e.stack);process.exit(1)});

@@ -2,9 +2,9 @@
 # Runs the checks side by side. Usage: bash test/all.sh <output folder> [names…]; cleans up its throwaway folders.
 cd "$(dirname "$0")/.."; E="$(node -p "require('electron')")"; command -v timeout >/dev/null || timeout() { perl -e 'alarm shift; exec @ARGV' "$@"; } # macOS has no timeout
 unset ELECTRON_RUN_AS_NODE
-O="$1"; shift; mkdir -p "$O"; T="${*:-logic panes look chat project tools files cards peer history accounts switch dots context motion agents ideas ideasui board blocks boardui signinweb select shape colors computer computers levels shutout lan remote}"
+O="$1"; shift; mkdir -p "$O"; T="${*:-logic panes look chat project tools files cards peer history accounts switch dots context motion agents ideas ideasui board earlier pictures blocks boardui signinweb select shape colors computer computers levels shutout lan remote}"
 for n in $T; do case $n in
-  look|chat|project|tools|cards|copy|files|accounts|dots|context|motion|agents|select|shape|colors|lan|remote) rm -f "$O/$n.txt"; timeout 160 "$E" test/ui-$n.cjs "$O" >"$O/$n.log" 2>&1 & ;;
+  look|chat|project|tools|cards|copy|files|accounts|dots|context|motion|agents|select|shape|colors|lan|remote|pictures) rm -f "$O/$n.txt"; timeout 160 "$E" test/ui-$n.cjs "$O" >"$O/$n.log" 2>&1 & ;;
   boardui) rm -f "$O/$n.txt"; timeout 110 "$E" test/ui-board.cjs "$O" >"$O/$n.log" 2>&1 & ;;
   ideasui) rm -f "$O/$n.txt"; timeout 100 "$E" test/ui-ideas.cjs "$O" >"$O/$n.log" 2>&1 & ;;
   switch) timeout 115 node test/accounts.cjs >"$O/switch.txt" 2>&1 & ;;

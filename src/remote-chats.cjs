@@ -31,13 +31,13 @@ function chats(hub, api, data) {
       send: (id, text, l) => theirs(() => api.send(id, String(text), files(l))), sendProject: (id, text, l, to) => theirs(() => api.sendProject(id, String(text), files(l), to)), again: id => theirs(() => api.again(id)),
       branch: (id, item) => { const c = api.branch(id, item); return all || SAFE.includes(c.mode) ? c : hub.update(c.id, { mode: 'ask' }); },
       create: o => { const c = api.create(all ? o : only(o, ['ai', 'from', 'projectId'])); return all || SAFE.includes(c.mode) ? c : hub.update(c.id, { mode: 'ask' }); },
-      update: (id, p) => { if (!all) { if ('mode' in p && !SAFE.includes(p.mode)) refuse('Chats there always ask before they change something.'); if ('cwd' in p || 'dirs' in p) refuse('You may not choose folders there.'); } return api.update(id, p); },
+      update: (id, p) => { if (!all) { if ('mode' in p && !SAFE.includes(p.mode)) refuse('Chats there always ask before they change something.'); if ('cwd' in p || 'dirs' in p) refuse('You may not choose folders there.'); if (p.projectId && !('mode' in p)) p = { ...p, mode: hub.chat(id).mode }; } return api.update(id, p); },
       settle: (id, ask, a) => {
         if (all) return api.settle(id, ask, a); if (a && !a.answers && !a.dismissed && a.decision !== 'deny') refuse('This can only be allowed by someone at that computer.');
         if (a?.answers && !SAFE.includes(hub.chat(id).mode)) refuse('This chat works there without asking, so only someone at that computer can answer it.'); // a chat that asks first can be answered from here
         const answers = Object.fromEntries(Object.entries(a?.answers || {}).map(([k, l]) => [k, (Array.isArray(l) ? l : [l]).map(String)])); return api.settle(id, ask, a?.answers ? { answers } : a ? { decision: 'deny' } : null);
       },
-      createProject: o => project(api.createProject(only(o, all ? ['name', 'cwd'] : ['name']))), updateProject: (id, p) => project(api.updateProject(id, only(p, all ? ['name', 'collapsed', 'pinned', 'cwd', 'dirs'] : ['name', 'collapsed', 'pinned']))),
+      createProject: o => project(api.createProject(only(o, all ? ['name', 'cwd'] : ['name']))), updateProject: (id, p) => project(api.updateProject(id, only(p, all ? ['name', 'collapsed', 'pinned', 'cwd', 'dirs', 'mode'] : ['name', 'collapsed', 'pinned']))),
     };
     if (!all) return use;
     return { ...use, ...pass('remove', 'removeProject', 'setManager', 'addBrief', 'boardEdit', 'boardShare', 'boardDraft', 'setBlocks', 'blockBack', 'blockKeep', 'separate', 'copyCommands', 'setCopyCommands', 'removeCopy', 'undoChange', 'history', 'readHistory', 'bringIn', 'branchEarlier', 'terms', 'termReplay', 'termSize', 'termClose'),

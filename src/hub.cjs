@@ -11,6 +11,7 @@ const NAMES = { claude: 'Claude', gpt: 'GPT' };
 const oneLine = (t, n) => { t = (t || '').replace(/\s+/g, ' ').trim(); return t.length > n ? t.slice(0, n - 1).trimEnd() + '…' : t; };
 const folders = l => (Array.isArray(l) ? l : []).filter(d => typeof d === 'string' && path.isAbsolute(d));
 
+const ACCESS = { ask: 'Ask first', edit: 'Edit files', auto: 'Auto', plan: 'Plan only', full: 'Bypass permissions' };
 class Hub extends EventEmitter {
   constructor(store) { super(); this.store = store; store.data.projects ||= []; this.providers = {}; this.router = null; this.live = new Map(); this.peerCount = 0; }
   get chats() { return this.store.data.chats; }
@@ -39,7 +40,7 @@ class Hub extends EventEmitter {
     const c = { id: uid().slice(0, 8), provider: o.provider || null, ai: o.ai || null, title: o.title || 'New chat', autoTitle: !o.title, model: o.model || null, effort: o.effort || null,
       mode: o.mode || 'ask', cwd: o.cwd, projectId: o.projectId || null, groupId: o.groupId || null, dirs: o.dirs || [], role: o.role || null, parent: o.parent || null, linked: !!o.linked,
       createdAt: Date.now(), updatedAt: Date.now(), session: o.session || null, forkFrom: o.forkFrom || null };
-    this.chats.push(c); for (const i of o.items || []) this.put(c.id, i);
+    this.chats.push(c); if (o.items?.length) this.replaceItems(c.id, o.items);
     this.changed(c); return c;
   }
   update(id, patch) {
@@ -48,11 +49,12 @@ class Hub extends EventEmitter {
     if ('projectId' in patch && patch.projectId) { this.project(patch.projectId); patch = { ...patch, groupId: null }; }
     if (patch.groupId) { if (!this.groups.some(g => g.id === patch.groupId)) throw new Error('That group no longer exists.'); patch = { ...patch, projectId: null }; }
     if ('dirs' in patch) patch = { ...patch, dirs: folders(patch.dirs) };
-    const had = this.dirs(c).join('|');
+    const had = this.dirs(c).join('|'); const joins = patch.projectId && patch.projectId !== c.projectId && this.project(patch.projectId).mode;
+    if (joins && !('mode' in patch) && c.mode !== joins) { patch = { ...patch, mode: joins }; if (this.items(id).length) this.put(id, { kind: 'note', text: `Access is now "${ACCESS[joins]}", as set for the project "${this.project(patch.projectId).name}".` }); }
     for (const k of ['title', 'ai', 'model', 'effort', 'mode', 'cwd', 'projectId', 'groupId', 'dirs', 'pinned', 'archived', 'unread']) if (k in patch) c[k] = patch[k];
     if ('title' in patch) c.autoTitle = false;
     if ('projectId' in patch) this.state(id).renew = true; // the brief and the blocks of a project are part of the instructions
-    if ('projectId' in patch) for (const h of this.chats) if (h.parent === id) h.projectId = c.projectId;
+    if ('projectId' in patch) for (const h of this.chats) if (h.parent === id) this.update(h.id, { projectId: c.projectId, ...('mode' in patch ? { mode: h.mode } : {}) });
     if ('mode' in patch && c.provider) this.providers[c.provider].configure?.(c); if (had !== this.dirs(c).join('|')) this.redir(c);
     this.changed(c); return this.view(c);
   }
@@ -66,7 +68,8 @@ class Hub extends EventEmitter {
   // --- projects ---------------------------------------------------------------------------------------------
   saveProject(p) { this.store.save(); this.emit('event', { type: 'project', project: p }); return p; }
   createProject(o) { const p = { id: uid().slice(0, 8), name: o.name, cwd: o.cwd, createdAt: Date.now() }; this.projects.push(p); return this.saveProject(p); }
-  updateProject(id, patch) { const p = this.project(id); if ('dirs' in patch) patch = { ...patch, dirs: folders(patch.dirs) }; for (const k of ['name', 'cwd', 'collapsed', 'accounts', 'brief', 'dirs', 'pinned']) if (k in patch) p[k] = patch[k]; if ('dirs' in patch) for (const c of this.chats) if (c.projectId === id) this.redir(c); return this.saveProject(p); }
+  // mode: the access of every chat in the project, those it has and those to come. One chat can still be given its own afterwards.
+  updateProject(id, patch) { const p = this.project(id); if ('mode' in patch && !ACCESS[patch.mode]) throw new Error('There is no such access setting.'); if ('dirs' in patch) patch = { ...patch, dirs: folders(patch.dirs) }; for (const k of ['name', 'cwd', 'collapsed', 'accounts', 'brief', 'dirs', 'pinned', 'mode']) if (k in patch) p[k] = patch[k]; if ('mode' in patch) for (const c of this.chats) if (c.projectId === id && c.mode !== p.mode) this.update(c.id, { mode: p.mode }); if ('dirs' in patch) for (const c of this.chats) if (c.projectId === id) this.redir(c); return this.saveProject(p); }
   // The user's hard blocks (see blocks.cjs). Chats learn about them with their next message; checks use the new list at once.
   setBlocks(id, list) { const p = this.project(id); p.blocks = tidy(list, p.cwd); for (const c of this.chats) if (c.projectId === id) this.state(c.id).renew = true; return this.saveProject(p); }
   removeProject(id) { // the chats stay, as ordinary chats
@@ -75,18 +78,18 @@ class Hub extends EventEmitter {
   }
   setRole(c, role) { c.role = role; if (c.provider) this.providers[c.provider].configure?.(c, true); } // the instructions change with it
   setManager(pid, on, defaults = {}) {
-    const p = this.project(pid); const now = this.members(pid).find(c => c.role === 'manager');
+    const p = this.project(pid); if (p.mode) defaults = { ...defaults, mode: p.mode }; const now = this.members(pid).find(c => c.role === 'manager');
     if (on && !now) return this.view(this.create({ ...defaults, ai: null, model: null, title: 'Project manager', role: 'manager', projectId: pid, cwd: p.cwd }));
     if (!on && now) { this.setRole(now, null); this.changed(now); }
     return now ? this.view(now) : null;
   }
   // The group view: what the user wrote, what each chat answered, what chats sent each other, and open questions.
-  inFeed(i) { return !i.old && (['user', 'sent', 'ask', 'error', 'blocked'].includes(i.kind) || (i.kind === 'assistant' && i.final)); }
+  inFeed(i) { return !i.old && (['user', 'sent', 'ask', 'error', 'blocked', 'picture'].includes(i.kind) || (i.kind === 'assistant' && i.final)); }
   feed(pid) { this.project(pid); return this.chats.filter(c => c.projectId === pid).flatMap(c => this.items(c.id).filter(i => this.inFeed(i)).map(i => ({ ...i, chatId: c.id }))).sort((a, b) => a.at - b.at).slice(-400); }
   about(c) { const l = this.items(c.id); const say = k => l.filter(i => i.kind === k && i.text); return `first asked: ${oneLine(say('user')[0]?.text, 160) || 'nothing yet'}; last answer: ${oneLine(say('assistant').at(-1)?.text, 160) || 'none'}`; }
   // to: a chat id, or null to let the cheapest model decide. Returns the chat that got it.
   async sendProject(pid, text, files = [], to = null, defaults = {}) {
-    const p = this.project(pid); let c, label;
+    const p = this.project(pid); let c, label; if (p.mode) defaults = { ...defaults, mode: p.mode };
     if (to) c = this.chat(to);
     else {
       const all = this.members(pid).filter(x => !x.parent).sort((a, b) => (b.role === 'manager') - (a.role === 'manager') || b.updatedAt - a.updatedAt).slice(0, 40);
@@ -153,7 +156,7 @@ class Hub extends EventEmitter {
       const p = c.ai || c.provider || 'claude'; const m = this.router && (await this.router.list(p, c) || []).find(x => x.id === c.model);
       run = { provider: p, model: c.model, name: m?.name || c.model || NAMES[p], effort: c.effort };
     } else {
-      const size = this.items(c.id).reduce((n, i) => n + (i.text?.length || 0) + (i.output?.length || 0), 0);
+      const l = this.items(c.id); const size = c.ctx?.used ? c.ctx.used * 4 : l.slice(l.findLastIndex(i => i.cut) + 1).reduce((n, i) => n + (i.text?.length || 0) + (i.output?.length || 0), 0);
       run = await this.router.choose(job.skill ? { ...c, ai: c.ai || job.skill.ai } : c, { text: job.item.text, files: job.files, before: this.before(c, job.item), size, keep: job.keep, boost: job.boost, label: job.label });
       c.lastRoute = { kind: run.kind, level: run.level }; if (c.autoTitle && run.title) c.title = oneLine(run.title, 60);
     }
@@ -235,20 +238,24 @@ class Hub extends EventEmitter {
   settle(id, askId, answer) { this.state(id).asks.get(askId)?.settle(answer); }
 
   // --- chats kept in the other apps -------------------------------------------------------------------------
-  replaceItems(id, items) { this.store.removeItems(id); this.state(id).items = []; for (const i of items) { i.at ||= Date.now(); this.state(id).items.push(i); this.store.append(id, i); } }
+  replaceItems(id, items) { for (const i of items) { i.id ||= uid(); i.at ||= Date.now(); } this.state(id).items = [...items]; this.store.write(id, items); }
   // A linked chat continues the original conversation, so messages added in the other app are read in when it is opened.
   async sync(id) {
     const c = this.chat(id); const p = this.providers[c.provider]; if (!c.linked || !c.session || this.state(id).busy || !p.changedAt) return false;
-    const at = await p.changedAt(c).catch(() => 0); if (!at || at <= (c.syncedAt || 0) + 5000) return false;
+    const at = await p.changedAt(c).catch(() => 0); if (!at || c.whole && at <= (c.syncedAt || 0) + 5000) return false;
     const items = await p.readHistory({ id: c.session, cwd: c.cwd }); if (this.state(id).busy || !items.length) return false;
-    await p.close?.(c, true); this.replaceItems(id, items.map(i => ({ ...i, old: true }))); c.syncedAt = Date.now(); this.changed(c); return true;
+    const all = items.map(i => ({ ...i, old: true })); const now = this.items(id);
+    if (at <= (c.syncedAt || 0) + 5000) { // nothing new there: only what an earlier version left out is added in front
+      const known = new Map(all.map((i, n) => [i.id, n])); const n = now.findLastIndex(i => known.has(i.id)); if (n >= 0) this.replaceItems(id, [...all.slice(0, known.get(now[n].id) + 1), ...now.slice(n + 1)]);
+    } else { await p.close?.(c, true); this.replaceItems(id, all); }
+    c.whole = true; c.syncedAt = Date.now(); this.changed(c); return true;
   }
 
   // --- chat to chat -----------------------------------------------------------------------------------------
   peers(id) {
     const me = this.chat(id); const name = pid => this.projects.find(p => p.id === pid)?.name;
     return this.chats.filter(c => c.id !== id && !c.archived && !c.parent).sort((a, b) => (b.projectId === me.projectId) - (a.projectId === me.projectId))
-      .map(c => ({ id: c.id, title: c.title, ai: NAMES[c.provider] || 'not started', status: this.state(c.id).busy ? 'working' : 'idle', folder: c.cwd, ...(c.projectId ? { project: name(c.projectId), same_project: c.projectId === me.projectId } : {}) }));
+      .map(c => ({ id: c.id, title: c.title, ai: NAMES[c.provider] || 'not started', status: this.state(c.id).asks.size ? 'waits for the user to answer or approve something there' : this.state(c.id).busy ? 'working' : 'idle', folder: c.cwd, ...(c.projectId ? { project: name(c.projectId), same_project: c.projectId === me.projectId } : {}) }));
   }
   findPeer(from, ref) {
     const all = this.chats.filter(c => c.id !== from && !c.archived); const r = String(ref).trim().toLowerCase();
@@ -273,7 +280,7 @@ class Hub extends EventEmitter {
     this.enqueue(dst, { depth, from: this.state(src.id).turn?.job.from, replyTo: expectReply ? src.id : null, files: [],
       item: { id: uid(), kind: 'peer', text: message, fromId: src.id, fromTitle: src.title, fromProvider: src.provider },
       text: `[Message from another chat] From "${src.title}" (${NAMES[src.provider]}, id ${src.id}). Not from the user. ${expectReply ? 'Your final answer will be sent back to it.' : 'No answer is expected.'}\n\n${message}` });
-    return `Delivered to "${dst.title}".` + (expectReply ? ' Its answer will arrive here as a new message. End your turn when you have nothing else to do.' : '');
+    return `Delivered to "${dst.title}" (id ${dst.id}).` + (expectReply ? ' Its answer will arrive here as a new message. End your turn when you have nothing else to do.' : '');
   }
   // A helper is a one-off chat that does one task on the best-fitting AI and reports back. It is listed under its parent only.
   startHelper(from, title, task, ai) {

@@ -3,7 +3,7 @@
 // agent's stdin and stdout. One program per agent; each chat is one ACP session in it. The agent keeps its own tools, files and sign-in.
 const fs = require('node:fs'); const path = require('node:path'); const readline = require('node:readline'); const { spawn } = require('node:child_process');
 const { cleanEnv, attached } = require('./env.cjs'); const { instructions } = require('./peer-tools.cjs'); const { locate } = require('./agents.cjs');
-const IMAGE = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' };
+const pictures = require('./pictures.cjs'); const IMAGE = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' };
 const cap = (s, n = 20000) => s && s.length > n ? s.slice(0, n) + '\n… (shortened)' : s || '';
 const coded = (msg, code) => Object.assign(new Error(msg), { code });
 const STATUS = { pending: 'running', in_progress: 'running', completed: 'done', failed: 'failed' };
@@ -60,10 +60,11 @@ class Acp {
       case 'tool_call': case 'tool_call_update': {
         this.endMessage(t); const was = t.tools.get(u.toolCallId) || {}; const x = { ...was, ...Object.fromEntries(Object.entries(u).filter(([, v]) => v !== undefined && v !== null)) }; t.tools.set(u.toolCallId, x);
         const out = (x.content || []).map(c => c.type === 'diff' ? `${c.path}\n${c.newText ?? ''}` : c.type === 'content' ? text(c.content) : '').filter(Boolean).join('\n\n');
+        const pics = pictures.within((x.content || []).filter(c => c.type === 'content').map(c => c.content));
         const where = (x.locations || []).map(l => l.path + (l.line ? ':' + l.line : '')).join('\n');
         const detail = x.rawInput && typeof x.rawInput === 'object' ? JSON.stringify(x.rawInput, null, 2) : where;
         const status = STATUS[x.status] || 'running';
-        this.hub.put(id, { id: u.toolCallId, kind: 'tool', title: x.title || x.kind || 'Tool', detail: cap(detail), output: cap(out || (typeof x.rawOutput === 'string' ? x.rawOutput : '')), status, live: status === 'running' }, status !== 'running'); break;
+        this.hub.put(id, { id: u.toolCallId, kind: 'tool', title: x.title || x.kind || 'Tool', detail: cap(detail), output: cap(out || (typeof x.rawOutput === 'string' ? x.rawOutput : '')), status, live: status === 'running', ...(pics.length ? { pics } : {}) }, status !== 'running'); break;
       }
       case 'plan': if (u.entries?.length) this.hub.put(id, { id: `plan-${sessionId}-${t.turn}`, kind: 'todo', steps: u.entries.map(e => ({ text: e.content, status: { in_progress: 'active', completed: 'done' }[e.status] || 'open' })) }); break;
       case 'usage_update': if (u.size) { const c = this.hub.chat(id); c.context = Math.min(100, Math.round(u.used / u.size * 100)); c.ctx = { used: u.used, max: u.size }; this.hub.changed(c); } break;

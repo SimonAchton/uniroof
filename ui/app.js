@@ -30,17 +30,49 @@ const held = e => api.mac ? e.metaKey && !e.ctrlKey : e.ctrlKey; const combo = s
 const fileUrl = p => S.far ? `uniroof-far://${S.far.key}/?p=${encodeURIComponent(p)}` : 'file:///' + encodeURI((api.win ? p.replace(/\\/g, '/') : p).replace(/^\//, '')).replace(/#/g, '%23').replace(/\?/g, '%3F');
 
 // --- markdown ---------------------------------------------------------------------------------------------------
-marked.use({ gfm: true, breaks: true });
+// A picture in an answer is shown when it lies on this computer. One from the internet stays a link, so that nothing is fetched by itself.
+const attr = s => String(s || '').replace(/[&"<>]/g, x => `&#${x.charCodeAt(0)};`); const PICTURE = /\.(png|jpe?g|gif|webp)$/i;
+marked.use({ gfm: true, breaks: true, renderer: { image({ href, text }) { return /^(data|blob):/i.test(href) ? `<img src="${attr(href)}" alt="${attr(text)}">` : /^https?:/i.test(href) ? `<a href="${attr(href)}">${attr(text || 'Picture')}</a>` : `<span data-pic="${attr(href)}">${attr(text)}</span>`; } } });
+// A path as a chat writes it -> a file on this computer, or null. Never a network address.
+function picPath(p, cwd) {
+  if (/^file:\/\/(?!\/|[a-z]:)/i.test(p)) return null; if (/^file:/i.test(p)) { p = p.replace(/^file:(\/\/)?/i, ''); if (/^\/[a-z]:/i.test(p)) p = p.slice(1); } try { p = decodeURIComponent(p); } catch { /* as it is */ }
+  const whole = x => (/^[a-z]:[\\/]/i.test(x) || /^\/(?![\\/])/.test(x)) && PICTURE.test(x); if (whole(p)) return p; if (/^[\\/]|^[a-z]+:/i.test(p) || !cwd) return null; p = `${cwd.replace(/[\\/]$/, '')}/${p.replace(/^\.[\\/]/, '')}`; return whole(p) ? p : null;
+}
+function pic(path, name, cwd) {
+  const p = path && picPath(path, cwd); const chip = () => el('span.chip', { title: path || '' }, icon('image'), name || path || 'Picture'); if (!p) return chip();
+  const img = el('img.pic', { alt: name || 'Picture', loading: 'lazy', tabIndex: 0, role: 'button', title: 'Show larger', onclick: () => large(img), onkeydown: e => { if (e.key === 'Enter') large(img); } });
+  img.addEventListener('error', () => img.replaceWith(chip())); img.addEventListener('load', () => { const s = $('scroll'); if (s.contains(img) && s.scrollHeight - s.scrollTop - s.clientHeight < img.offsetHeight + 90) toEnd(); }); img.src = fileUrl(p); return img;
+}
+function large(img) { const d = sheet(el('dialog.large', { onclick: () => d.close(), 'aria-label': img.alt }, el('img', { src: img.src, alt: img.alt }), iconBtn('x', 'Close', () => d.close()))); }
 // Text of a chat never makes this computer open a file or a network folder: only links the user clicks, and pictures that carry their own data.
 DOMPurify.addHook('afterSanitizeAttributes', n => { if (n.nodeName.toLowerCase() === 'a') return; for (const k of ['src', 'srcset', 'href', 'xlink:href', 'poster', 'background']) if (n.hasAttribute?.(k) && !/^(data|blob):/i.test(n.getAttribute(k).trim())) n.removeAttribute(k); });
-function markdown(text) {
-  const box = el('div.msg'); box.innerHTML = DOMPurify.sanitize(marked.parse(text), { FORBID_TAGS: ['style', 'form', 'input', 'button', 'iframe'], FORBID_ATTR: ['style'] });
+function markdown(text, cwd = (S.preview || chat() || project())?.cwd) {
+  const box = el('div.msg'); box.innerHTML = DOMPurify.sanitize(marked.parse(text), { FORBID_TAGS: ['style', 'form', 'input', 'button', 'iframe'], FORBID_ATTR: ['style'], ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto|tel|chat):|[^a-z]|[a-z+.-]+(?:[^a-z+.:-]|$))/i });
+  for (const a of box.querySelectorAll('a[href^="chat:" i]')) a.replaceWith(chatLink(a));
+  for (const x of box.querySelectorAll('[data-pic]')) x.replaceWith(pic(x.dataset.pic, x.textContent, cwd));
   for (const pre of box.querySelectorAll('pre')) {
     const code = pre.querySelector('code') || pre; const lang = (code.className.match(/language-([\w+#-]+)/) || [])[1] || '';
     if (lang && hljs.getLanguage(lang) && code.textContent.length < 50000) code.innerHTML = hljs.highlight(code.textContent, { language: lang }).value;
     const wrap = el('div.code'); pre.replaceWith(wrap); wrap.append(el('div', {}, el('span', {}, lang || 'text'), el('button', { onclick: e => copy(code.textContent, e.target) }, 'Copy')), pre);
   }
   return box;
+}
+// [Title](chat:id) in an answer opens that chat. The dot shows how it is doing right now.
+function chatLink(a) {
+  let to = a.getAttribute('href').slice(5).replace(/^\/+/, ''); try { to = decodeURIComponent(to); } catch { /* as it is */ } const c = S.chats.get(to) || [...S.chats.values()].find(x => x.title === to); if (!c) return el('span', {}, a.textContent);
+  const go = e => { e.preventDefault(); openAt(c.id); }; return el('a.chatlink', { role: 'link', tabIndex: 0, 'data-chat': c.id, title: linkTitle(c), onclick: go, onkeydown: e => { if (e.key === 'Enter') go(e); } }, dot(c), a.textContent);
+}
+const linkTitle = c => [`Open ${c.title}`, STATES[stateOf(c)]].filter(Boolean).join(' · ');
+function drawLinks(c) { for (const a of document.querySelectorAll('.chatlink')) if (a.dataset.chat === c.id) { a.title = linkTitle(c); a.querySelector('.dot').replaceWith(dot(c)); } }
+// Opens a chat at the question or approval that waits there, otherwise at its end.
+async function openAt(id) {
+  if (!S.chats.has(id)) return toast('That chat no longer exists.'); await open(id); const i = S.cur === id && S.items.find(x => x.kind === 'ask' && x.state !== 'done' && x.state !== 'expired'); const n = i && nodes.get(i.id); if (!n) return;
+  n.scrollIntoView({ block: 'center' }); if (!calm.matches) n.animate([{ scale: 1 }, { scale: 1.015 }, { scale: 1 }], { duration: 420, delay: 200, easing: GLIDE });
+}
+// Above the message field of a project manager, or of a chat with helpers: the chats of theirs that wait for the user.
+function drawWaits() {
+  const at = $('dock').querySelector('.waits'); if (!at) return; const c = chat(); const l = c ? [...S.chats.values()].filter(x => x.waiting && x.id !== c.id && (x.parent === c.id || c.role === 'manager' && c.projectId && x.projectId === c.projectId)) : [];
+  at.hidden = !l.length; at.replaceChildren(...l.map(x => el('button.btn', { onclick: () => openAt(x.id), title: linkTitle(x) }, dot(x), el('span', {}, x.title), el('span.soft', {}, 'needs you'), icon('chevron-right'))));
 }
 async function copy(text, btn) { await navigator.clipboard.writeText(text); const old = [...btn.childNodes]; btn.replaceChildren(btn.querySelector('.icon') ? icon('check') : 'Copied'); setTimeout(() => btn.replaceChildren(...old), 1400); }
 
@@ -167,9 +199,9 @@ const lastFinal = () => S.items.filter(i => i.final).at(-1);
 const plainLine = t => t.replace(/```[\s\S]*?(```|$)/g, ' ').replace(/[*_`#>|]+/g, '').replace(/\s+/g, ' ').trim().slice(0, 160);
 function draw(item) {
   const c = S.preview || S.chats.get(item.chatId) || chat(); const inProject = !!S.proj;
-  if (item.kind === 'user') return el(`div.msg.user${item.queued ? '.queued' : ''}`, {}, item.files?.length ? el('div.files', {}, item.files.map(f => /\.(png|jpe?g|gif|webp)$/i.test(f.path) ? el('img', { src: fileUrl(f.path), alt: f.name }) : el('span.chip', {}, f.name))) : null, userText(item.text), item.queued ? el('small', {}, 'Waiting for the current answer to finish') : item.cancelled ? el('small', {}, 'Not sent') : inProject && c ? el('small', {}, `To ${c.title}`) : null);
+  if (item.kind === 'user') return el(`div.msg.user${item.queued ? '.queued' : ''}`, {}, item.files?.length ? el('div.files', {}, item.files.map(f => !f.path || PICTURE.test(f.path) ? pic(f.path, f.name) : el('span.chip', {}, f.name))) : null, userText(item.text), item.queued ? el('small', {}, 'Waiting for the current answer to finish') : item.cancelled ? el('small', {}, 'Not sent') : inProject && c ? el('small', {}, `To ${c.title}`) : null);
   if (item.kind === 'assistant') {
-    const m = markdown(item.text || ''); const r = item.run; const mine = !inProject && !S.preview && chat(); const last = mine && !mine.busy && item.id === lastFinal()?.id;
+    const m = markdown(item.text || '', c?.cwd); const r = item.run; const mine = !inProject && !S.preview && chat(); const last = mine && !mine.busy && item.id === lastFinal()?.id;
     return el('div.reply', {}, inProject ? speaker(item) : null, m, item.live ? null : el(`div.acts${item.final ? '' : '.float'}`, {}, iconBtn('copy', 'Copy', e => copy(item.text, e.currentTarget)),
       can('chats', 'use') && (S.preview || (item.final && mine)) ? iconBtn('split', 'Branch: continue from here in a new chat', async () => { const h = S.preview; const n = h ? await call('branchEarlier', h, S.items.indexOf(item), item.text) : await call('branch', S.cur, item.id); S.chats.set(n.id, n); if (h) { S.tab = 'chats'; S.earlier = null; } open(n.id); }) : null,
       last && r?.why && can('chats', 'use') ? el('button', { title: 'Asks the same thing again with a stronger model or more thinking', onclick: () => call('again', S.cur) }, icon('circle-arrow-up'), 'Try a stronger model') : null, r && item.final ? el('span', {}, [r.name || NAMES[r.provider], r.effort && `${r.effort} thinking`, r.why].filter(Boolean).join(' · ')) : null));
@@ -186,7 +218,8 @@ function draw(item) {
   if (item.kind === 'note') return el('p.note', {}, item.text);
   if (item.kind === 'ask') return item.ask === 'question' ? drawQuestion(item) : drawPermission(item, c);
   if (item.kind === 'thinking') return el('p', {}, item.text);
-  if (item.kind === 'tool') return el('details', {}, el(`summary${item.status === 'failed' || item.status === 'declined' ? '.failed' : ''}`, {}, el('span', {}, item.title + ({ failed: ' (failed)', declined: ' (declined)', stopped: ' (stopped)' }[item.status] || '')), item.detail || item.output ? chev() : null), item.detail ? isEdit(item) ? diffView(item.detail) : el('pre', {}, item.detail) : null, item.output ? el('pre', {}, item.output) : null);
+  if (item.kind === 'picture') return el('div.reply', {}, inProject ? speaker(item) : null, item.files?.length ? el('div.made', {}, item.files.map(f => pic(f.path, f.name))) : el('p.note', {}, item.status === 'running' ? 'Making a picture…' : 'The picture could not be made.'));
+  if (item.kind === 'tool') return el('details', {}, el(`summary${item.status === 'failed' || item.status === 'declined' ? '.failed' : ''}`, {}, el('span', {}, item.title + ({ failed: ' (failed)', declined: ' (declined)', stopped: ' (stopped)' }[item.status] || '')), item.detail || item.output || item.pics ? chev() : null), item.pics ? el('div.made', {}, item.pics.map(p => pic(p, p.split(/[\\/]/).pop()))) : null, item.detail ? isEdit(item) ? diffView(item.detail) : el('pre', {}, item.detail) : null, item.output ? el('pre', {}, item.output) : null);
   return el('div');
 }
 const isEdit = i => i.kind === 'tool' && i.detail && /^(Edited|Wrote|Changed) /.test(i.title);
@@ -275,7 +308,7 @@ function composer(draft, style, label) {
   input = el('textarea', { rows: 1, value: draft.text, placeholder: label, 'aria-label': label, oninput: () => { draft.text = input.value; suggest(); if (had !== !!input.value.trim()) { had = !had; if (S.cur) drawBar(); } }, onkeydown: keys, onpaste: paste });
   quotes = el('div.quotes'); chips = el('div.files'); bar = el('div.bar'); strip = el('div');
   box = el(`div.box.${style}`, { ondragover: e => { e.preventDefault(); box.classList.add('dropping'); }, ondragleave: () => box.classList.remove('dropping'), ondrop: e => { e.preventDefault(); box.classList.remove('dropping'); attach([...e.dataTransfer.files].map(f => ({ path: api.pathFor(f), name: f.name })).filter(f => f.path)); } }, quotes, chips, input, bar);
-  $('dock').replaceChildren(strip, box); drawChips(); drawQuotes(); input.focus();
+  $('dock').replaceChildren(el('div.waits', { hidden: true }), strip, box); drawWaits(); drawChips(); drawQuotes(); input.focus();
 }
 // Above the composer: the current plan while a chat works, and the go-ahead once a plan-only chat has proposed one.
 function drawStrip() {
@@ -285,14 +318,14 @@ function drawStrip() {
   strip.replaceChildren(); const last = lastFinal();
   if (c && c.mode === 'plan' && !c.busy && last && last.id === S.items.filter(i => i.kind !== 'note').at(-1)?.id && !/\?\s*$/.test(last.text)) strip.append(el('div.offer', {}, el('button.btn.main', { onclick: async () => { const mode = ['edit', 'auto'].includes(S.settings.mode) ? S.settings.mode : 'ask'; await call('update', c.id, { mode }); await call('send', c.id, 'Carry out the plan.', []); toEnd(); } }, 'Carry out the plan')));
 }
-function drawChips() { const f = S.drafts.get(key()).files; chips.hidden = !f.length; chips.replaceChildren(...f.map((x, n) => el('span.chip', {}, x.name, el('button', { 'aria-label': `Remove ${x.name}`, onclick: () => { f.splice(n, 1); drawChips(); } }, icon('x'))))); }
+function drawChips() { const f = S.drafts.get(key()).files; chips.hidden = !f.length; chips.replaceChildren(...f.map((x, n) => el(`span.chip${PICTURE.test(x.path || '') ? '.thumb' : ''}`, { title: x.name }, PICTURE.test(x.path || '') ? el('img', { src: fileUrl(x.path), alt: x.name }) : x.name, el('button', { 'aria-label': `Remove ${x.name}`, onclick: () => { f.splice(n, 1); drawChips(); } }, icon('x'))))); }
 function attach(files) { S.drafts.get(key()).files.push(...files); drawChips(); input.focus(); }
 async function paste(e) { const imgs = [...e.clipboardData.items].filter(i => i.kind === 'file' && i.type.startsWith('image/')); if (!imgs.length) return; e.preventDefault(); for (const i of imgs) { const f = i.getAsFile(); attach([await call('saveImage', f.type, await f.arrayBuffer())]); } }
 const attachBtn = () => iconBtn('plus', 'Attach files', async () => attach(await call('pickFiles')));
 const sendBtn = end => el(`button.send${end ? '.end' : ''}`, { onclick: send, title: 'Send (Enter)', 'aria-label': 'Send' }, icon('arrow-up'));
 function drawBar() {
   const c = chat(); if (!c || !bar) return; const list = p => (S.models[p] || []).filter(m => m.id !== 'default'); const m = c.model ? list(c.ai).find(x => x.id === c.model) : null; const efforts = m?.efforts || []; box.className = `box ${who(c).replace('.', ' ')}${c.busy && !c.waiting ? ' glow' : ''}`; /* the glow: an AI is working on this chat */
-  const set = patch => call('update', c.id, patch); const name = c.model ? m?.name || c.model : isAgent(c.ai) ? NAMES[c.ai] : c.ai ? `Automatic, ${NAMES[c.ai]} only` : 'Automatic';
+  const set = patch => { const go = () => call('update', c.id, patch); if ('ai' in patch) askModel(c, patch, go); else go(); }; const name = c.model ? m?.name || c.model : isAgent(c.ai) ? NAMES[c.ai] : c.ai ? `Automatic, ${NAMES[c.ai]} only` : 'Automatic';
   const auto = (ai, n, note) => ({ name: n, note, on: !c.model && c.ai === ai, run: () => set({ ai, model: null, effort: null }) });
   const pickModel = e => menu(e.currentTarget, [auto(null, 'Automatic', 'Picks the AI, model and thinking time that fit each message.'), auto('claude', 'Automatic, Claude only'), auto('gpt', 'Automatic, GPT only'),
     ...['claude', 'gpt'].flatMap(p => list(p).length ? [{ head: NAMES[p] }, ...list(p).map(x => ({ name: x.name, note: x.note, on: x === m, run: () => set({ ai: p, model: x.id, effort: x.efforts.includes(c.effort) ? c.effort : null }) }))] : []), ...agentEntries(c, list, set)]);
@@ -300,9 +333,20 @@ function drawBar() {
   bar.replaceChildren(...some([attachBtn(),
     el('button.pick-model', { title: ['Model', ...['claude', 'gpt'].filter(p => many(p) && (!c.ai || c.ai === p)).map(p => `${NAMES[p]} account: ${accName(p, accFor(p, c))}`)].join('\n'), onclick: pickModel }, name),
     efforts.length ? el('button', { title: 'How long it thinks', onclick: e => menu(e.currentTarget, [{ name: 'Default', on: !c.effort, run: () => set({ effort: null }) }, ...efforts.map(x => ({ name: x[0].toUpperCase() + x.slice(1), on: x === c.effort, run: () => set({ effort: x }) }))]) }, 'Thinking: ' + (c.effort || 'default')) : null,
-    el(`button.pick-mode${c.mode === 'full' ? '.warn' : ''}`, { title: 'What it may do without asking', onclick: e => menu(e.currentTarget, Object.entries(MODES).filter(([k]) => can('chats', 'full') || k === 'ask' || k === 'plan').map(([k, [n, note]]) => ({ name: n, note, on: k === c.mode, run: () => setMode(c, k) }))) }, MODES[c.mode][0]),
+    el(`button.pick-mode${c.mode === 'full' ? '.warn' : ''}`, { title: 'What it may do without asking', onclick: e => menu(e.currentTarget, modeList(c.mode, k => setMode(c, k))) }, MODES[c.mode][0]),
     can('chats', 'full') ? folderButton(c) : null,
     full, c.busy && !input.value.trim() && !S.drafts.get(c.id)?.quotes?.length ? el(`button.send.stop${full ? '' : '.end'}`, { onclick: () => call('stop', c.id), title: 'Stop (Esc)', 'aria-label': 'Stop' }) : sendBtn(!full)]));
+}
+// Another model has nothing of the conversation ready, so it reads all of it again. That is said before the change, once there is an answer.
+function askModel(c, patch, go) {
+  const now = c.run; const p = patch.ai || c.provider; const m = patch.model && (S.models[p] || []).find(x => x.id === patch.model); const other = !!c.provider && p !== c.provider; const free = !patch.ai && !patch.model;
+  if (!c.provider || !S.items.some(i => i.kind === 'assistant') || (free ? !c.model : !other && (!patch.model || now?.provider === p && now.model === patch.model))) return go();
+  const name = m?.name || NAMES[p] || p; const size = c.ctx?.used ? `about ${tokens(c.ctx.used)} tokens` : 'the whole conversation'; const back = c.parked?.[p]?.session;
+  const text = free ? `Automatic may pick another model for your next message. That model then has to read this conversation again (${size}), which counts towards your usage.`
+    : other ? back ? `${NAMES[p]} goes on from where it left this chat and first has to read that part again, with what was said since. This counts towards your ${NAMES[p]} usage.` : `${NAMES[p]} has not seen this chat. It first reads the latest part of the conversation, up to about 20k tokens: the messages, not the files and command output. This counts towards your ${NAMES[p]} usage.`
+    : `${name} has to read this conversation again before it can answer (${size}). ${now?.name || 'The model used so far'} has it ready. Reading it again counts towards your usage.`;
+  const d = sheet(el('dialog.card', { id: 'remodel' }, el('h3', {}, free ? 'Change to Automatic?' : `Change to ${name}?`), el('p', {}, text),
+    el('div.go', {}, el('button.btn.main', { type: 'button', autofocus: true, onclick: () => d.close() }, now?.name && !free ? `Keep ${now.name}` : 'Keep as it is'), el('button.btn', { type: 'button', onclick: () => { d.close(); go(); } }, 'Change'))));
 }
 // The context window, as Claude shows it: a ring by the send button; hover for the figures, click for the parts and "Compact now".
 const tokens = n => n >= 1e6 ? +(n / 1e6).toFixed(n % 1e6 ? 1 : 0) + 'M' : n >= 1e3 ? Math.round(n / 1e3) + 'k' : String(n);
@@ -323,6 +367,7 @@ function contextMenu(c) {
     el('p', {}, `${NAMES[c.provider]} shortens the conversation by itself when it fills up. Everything stays visible here.`));
   return [{ head: 'Context window' }, { node: body }, { name: 'Compact now', note: 'Shorten it now to free up room.', run: () => call('compact', c.id) }];
 }
+const modeList = (now, set) => Object.entries(MODES).filter(([k]) => can('chats', 'full') || k === 'ask' || k === 'plan').map(([k, [n, note]]) => ({ name: n, note, on: k === now, run: () => set(k) }));
 function setMode(c, k) { call('update', c.id, { mode: k }); if (['ask', 'edit', 'auto'].includes(k)) { S.settings.mode = k; call('setting', 'mode', k); } }
 function send() {
   const d = S.drafts.get(key()); const typed = input.value.trim(); if (!typed && !d.files.length && !d.quotes?.some(q => q.note)) { if (d.quotes?.length) toast('Write what you want to know about it.'); return; } const text = withQuotes(d.quotes, typed);
@@ -397,11 +442,11 @@ async function create(projectId = null) {
 // --- wiring -----------------------------------------------------------------------------------------------------
 function event(e) {
   if (e.type === 'chat') {
-    const before = S.chats.get(e.chat.id); S.chats.set(e.chat.id, e.chat); drawList(); drawAgents(); const mine = S.proj && (e.chat.projectId === S.proj || before?.projectId === S.proj); if (before?.busy && !e.chat.busy) changed(e.chat.id);
+    const before = S.chats.get(e.chat.id); S.chats.set(e.chat.id, e.chat); drawList(); drawAgents(); drawWaits(); drawLinks(e.chat); const mine = S.proj && (e.chat.projectId === S.proj || before?.projectId === S.proj); if (before?.busy && !e.chat.busy) changed(e.chat.id);
     if (mine) { if (before && before.projectId !== e.chat.projectId) return openProject(S.proj); const s = atEnd(); if (before && before.title !== e.chat.title) for (const i of S.items) if (i.chatId === e.chat.id) redraw(i); drawHead(); drawProjectBar(); typing(); if (s) toEnd(); if (boardShown() && (!before || ['busy', 'waiting', 'title', 'archived'].some(k => before[k] !== e.chat[k]))) drawBoard(); }
     if (e.chat.id === S.cur) { if (serviceOf(before) !== serviceOf(e.chat)) drawUsage(); if (e.chat.unread && document.hasFocus()) call('update', S.cur, { unread: false }); drawHead(); drawBar(); if (['busy', 'waiting', 'choosing', 'mode'].some(k => before?.[k] !== e.chat[k])) { const s = atEnd(); if (before?.busy !== e.chat.busy) for (const i of S.items.filter(i => i.final).slice(-2)) redraw(i); typing(); if (s) toEnd(); } }
-  } else if (e.type === 'removed') { S.chats.delete(e.id); S.drafts.delete(e.id); drawAgents(); if (S.cur === e.id) { S.cur = null; S.items = []; show(); } drawList(); if (S.proj) openProject(S.proj); }
-  else if (e.type === 'project') { S.projects.set(e.project.id, e.project); drawList(); if (S.proj === e.project.id) { drawHead(); if (boardShown()) boardChanged(e.project.id); } else if (chat()?.projectId === e.project.id) drawBar(); }
+  } else if (e.type === 'removed') { S.chats.delete(e.id); S.drafts.delete(e.id); drawAgents(); drawWaits(); if (S.cur === e.id) { S.cur = null; S.items = []; show(); } drawList(); if (S.proj) openProject(S.proj); }
+  else if (e.type === 'project') { S.projects.set(e.project.id, e.project); drawList(); if (S.proj === e.project.id) { drawHead(); drawProjectBar(); if (boardShown()) boardChanged(e.project.id); } else if (chat()?.projectId === e.project.id) drawBar(); }
   else if (e.type === 'project-removed') { S.projects.delete(e.id); if (S.proj === e.id) { S.proj = null; S.items = []; show(); } drawList(); }
   else if (e.type === 'item') { if (e.item.kind === 'tool' && !e.item.live) changed(e.chatId); if (e.chatId === S.cur) upsert(e.item); else if (S.proj && S.chats.get(e.chatId)?.projectId === S.proj && inFeed(e.item)) upsert({ ...e.item, chatId: e.chatId }); }
   else if (e.type === 'delta') { if (e.chatId === S.cur) delta(e.itemId, e.text); }

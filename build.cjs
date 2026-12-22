@@ -17,8 +17,18 @@ const mac = { icon: path.join(__dirname, 'ui', 'icon.icns'), appBundleId: 'io.gi
   extendInfo: { NSDocumentsFolderUsageDescription: why, NSDesktopFolderUsageDescription: why, NSDownloadsFolderUsageDescription: why, NSRemovableVolumesUsageDescription: why, NSNetworkVolumesUsageDescription: why, NSAppleEventsUsageDescription: 'A chat wants to control another app for you.', NSLocalNetworkUsageDescription: 'Uniroof finds and uses your other computers on this network.' },
   // Signed for this computer only, unless UNIROOF_SIGN names a Developer ID certificate. The Claude program keeps its maker's signature.
   osxSign: { identity: process.env.UNIROOF_SIGN || '-', identityValidation: !!process.env.UNIROOF_SIGN, ignore: f => f.includes('claude-agent-sdk-'), optionsForFile: () => ({ hardenedRuntime: !!process.env.UNIROOF_SIGN }) } };
+// A new version is made beside the one in use and then takes its place, so a shortcut to it always opens the newest.
+// While Uniroof is open its folder cannot be replaced: a small helper without a window waits and does it as soon as the app is closed.
+const dist = path.join(__dirname, 'dist'), making = path.join(dist, '.making'), next = path.join(dist, '.next'), gone = path.join(dist, '.old');
+function swap() { // true: done or nothing to do
+  const name = fs.existsSync(next) && fs.readdirSync(next)[0]; if (!name) return true; const at = path.join(dist, name);
+  try { fs.rmSync(gone, { recursive: true, force: true }); if (fs.existsSync(at)) fs.renameSync(at, gone); } catch { return false; }
+  try { fs.renameSync(path.join(next, name), at); } catch { try { fs.renameSync(gone, at); } catch { /* the next try puts the new one there */ } return false; }
+  try { fs.rmdirSync(next); fs.rmSync(gone, { recursive: true, force: true }); } catch { /* cleared by the next build */ } return true;
+}
+if (process.argv[2] === 'swap') { const t = setInterval(() => { if (swap()) clearInterval(t); }, 1500); return; }
 (async () => {
-  const { packager } = await import('@electron/packager'); const t = Date.now(); const to = path.join(__dirname, 'dist', ...(share ? ['share'] : []));
+  const { packager } = await import('@electron/packager'); const t = Date.now(); const to = share ? path.join(dist, 'share') : making; if (!share) fs.rmSync(making, { recursive: true, force: true });
   const [out] = await packager({ dir: __dirname, out: to, name: 'Uniroof', platform, arch, overwrite: true, prune: true, asar: false, quiet: true, ignore: skip,
     ...(MAC ? mac : WIN ? { icon: path.join(__dirname, 'ui', 'icon.ico'), win32metadata: { CompanyName: 'Uniroof', FileDescription: 'Uniroof', ProductName: 'Uniroof' } } : { executableName: 'uniroof' }) });
   if (share) {
@@ -29,5 +39,8 @@ const mac = { icon: path.join(__dirname, 'ui', 'icon.icns'), appBundleId: 'io.gi
     execFileSync(path.join(process.env.SystemRoot, 'System32', 'tar.exe'), ['-a', '-cf', zip, '-C', to, path.basename(out)]);
     console.log(zip, Math.round(fs.statSync(zip).size / 1e6) + ' MB', 'sha256', createHash('sha256').update(fs.readFileSync(zip)).digest('hex'));
   }
-  console.log(out, Math.round((Date.now() - t) / 1000) + ' s');
+  if (!share) {
+    fs.rmSync(next, { recursive: true, force: true }); fs.renameSync(making, next); const at = path.join(dist, path.basename(out));
+    if (swap()) console.log(at, Math.round((Date.now() - t) / 1000) + ' s'); else { require('node:child_process').spawn(process.execPath, [__filename, 'swap'], { detached: true, stdio: 'ignore', windowsHide: true }).unref(); console.log(at, 'is in use. The new version takes its place as soon as Uniroof is closed.'); }
+  } else console.log(out, Math.round((Date.now() - t) / 1000) + ' s');
 })().catch(e => { console.error(e); process.exit(1); });

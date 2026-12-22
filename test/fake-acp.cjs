@@ -24,6 +24,12 @@ const handle = {
     if (/without asking/.test(words)) require('node:fs').writeFileSync(require('node:path').join(s.cwd, 'notes.txt'), 'without asking\n');
     up(id, { sessionUpdate: 'tool_call_update', toolCallId: 't1', status: yes ? 'completed' : 'failed', content: [{ type: 'content', content: { type: 'text', text: yes ? 'Wrote 2 lines' : 'Not allowed' } }] });
     for (const w of [`Model ${s.model || 'default'}, mode ${s.mode || 'default'}. `, `Tools: ${(s.mcp || []).map(m => m.name).join(',') || 'none'}. `, `Said ${s.said.length}: ${words.includes('[Uniroof: how this chat works]') ? 'with guide' : 'plain'}. `, `Permission ${r.outcome?.optionId || 'cancelled'}.`]) up(id, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: w } });
+    if (words.includes('show pictures')) {
+      const data = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'ui', 'icon.png')).toString('base64'); up(id, { sessionUpdate: 'tool_call', toolCallId: 'shot', title: 'Took a screenshot', kind: 'other', status: 'in_progress' });
+      up(id, { sessionUpdate: 'tool_call_update', toolCallId: 'shot', status: 'completed', content: [{ type: 'content', content: { type: 'image', mimeType: 'image/png', data } }] });
+      up(id, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '\n\nHere it is:\n\n![The icon](art/my%20icon.png)\n\n![Not there](gone.png) ![Elsewhere](https://example.com/a.png) ![Shared](//server/share/a.png) ![Shared too](\\\\\\\\server\\\\share\\\\a.png)' } });
+    }
+    const link = /link (chat:\w+)/.exec(words); if (link) up(id, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `\n\n[The clerk](${link[1]}) waits for your approval, [an old one](chat:gone) does not. See [the site](https://example.com).` } });
     up(id, { sessionUpdate: 'usage_update', used: 52000, size: 200000 });
     return { stopReason: 'end_turn' };
   },

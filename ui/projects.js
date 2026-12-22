@@ -4,7 +4,7 @@
 const project = () => S.projects.get(S.proj);
 const members = pid => [...S.chats.values()].filter(c => c.projectId === pid && !c.archived && !c.parent).sort((a, b) => (b.role === 'manager') - (a.role === 'manager') || b.updatedAt - a.updatedAt);
 const everyone = pid => [...S.chats.values()].filter(c => c.projectId === pid);
-const inFeed = i => !i.old && (['user', 'sent', 'ask', 'error', 'blocked'].includes(i.kind) || (i.kind === 'assistant' && i.final));
+const inFeed = i => !i.old && (['user', 'sent', 'ask', 'error', 'blocked', 'picture'].includes(i.kind) || (i.kind === 'assistant' && i.final));
 
 async function openProject(id) {
   S.preview = null; S.cur = null; if (S.board !== id) S.board = null; S.proj = id; S.shown = 150; const items = await call('feed', id); if (S.proj !== id) return; S.items = items;
@@ -32,11 +32,21 @@ function drawProjectDock() {
   const p = project(); const draft = S.drafts.get(p.id) || { text: '', files: [], quotes: [] }; S.drafts.set(p.id, draft);
   composer(draft, 'any', 'Message the project'); drawProjectBar();
 }
+// What the chats of a project may do without asking. now: null when they differ.
+function projectMode(p) {
+  const all = everyone(p.id).filter(c => !c.archived); const set = p.mode || (all.length ? null : S.settings.mode || 'ask'); const now = set || (all.every(c => c.mode === all[0].mode) ? all[0].mode : null);
+  const other = now ? all.filter(c => c.mode !== now) : all; return { now: other.length ? null : now, set, other, name: other.length || !now ? 'Mixed access' : MODES[now][0], warn: now === 'full' || all.some(c => c.mode === 'full') };
+}
+function projectModeMenu(at, p) {
+  const m = projectMode(p); const own = m.other.map(c => `${c.title}: ${MODES[c.mode][0]}`);
+  menu(at, [{ head: 'Access for every chat in this project' }, ...modeList(m.now, k => call('updateProject', p.id, { mode: k })), own.length ? { head: 'With their own access' } : null, ...own.slice(0, 6).map((n, i) => ({ name: n, note: m.set ? `The project is set to ${MODES[m.set][0]}` : '', run: () => open(m.other[i].id) }))]);
+}
 function drawProjectBar() {
   const p = project(); if (!p || !bar || !can('chats', 'use')) return; const to = S.chats.get(S.targets.get(p.id)); const all = members(p.id); const target = to && to.projectId === p.id ? to : null;
   input.placeholder = target ? `Message ${target.title}` : 'Message the project'; box.className = `box ${target?.provider || 'any'}`;
   bar.replaceChildren(attachBtn(),
     el('button.to', { title: 'Which chat gets the message', onclick: e => menu(e.currentTarget, [{ name: 'Best fit', note: 'The cheapest model picks the chat, or starts a new one.', on: !target, run: () => setTarget(null) }, ...all.map(c => ({ name: c.title, note: NAMES[c.provider] || '', on: c === target, run: () => setTarget(c.id) }))]) }, 'To: ' + (target ? target.title : 'best fit')),
+    can('chats', 'full') ? (m => el(`button.pick-mode${m.warn ? '.warn' : ''}`, { title: 'What the chats of this project may do without asking', onclick: e => projectModeMenu(e.currentTarget, p) }, m.name))(projectMode(p)) : '',
     sendBtn(true));
 }
 async function sendToProject(text, files) {
@@ -51,6 +61,7 @@ function projectMenu(e, p) {
   menu(at, [
     { name: 'New chat in this project', run: () => create(p.id) }, all ? { name: 'Add chats you already have', run: () => addChats(p) } : null,
     { name: 'Overview', note: p.brief ? 'Goal, milestones, to-dos, rules, blocks' : 'Keep track of it, and set blocks', run: () => S.proj === p.id ? setBoard(true) : (S.board = p.id, openProject(p.id)) },
+    all ? { name: 'Access…', note: projectMode(p).name, run: () => projectModeMenu(at, p) } : null,
     { name: 'Rename', run: () => dialogBox('Rename project', '', p.name, 'Rename', v => v && call('updateProject', p.id, { name: v })) }, { name: p.pinned ? 'Unpin' : 'Pin to top', run: () => call('updateProject', p.id, { pinned: !p.pinned }) }, all ? { name: 'Folders…', note: folderNote(p), run: () => folderMenu(at, p, true) } : null,
     ...['claude', 'gpt'].filter(many).map(ai => { const pin = accs(ai).find(a => a.id === p.accounts?.[ai])?.id; const set = id => call('updateProject', p.id, { accounts: { ...p.accounts, [ai]: id } });
       return { name: `${NAMES[ai]} account`, note: pin ? accName(ai, pin) : 'Same as everywhere', run: () => menu(at, [{ head: `${NAMES[ai]} account for this project` }, { name: 'Same as everywhere', on: !pin, run: () => set(null) }, ...accs(ai).map(a => ({ name: accName(ai, a.id), on: a.id === pin, run: () => set(a.id) }))]) }; }),
@@ -61,10 +72,11 @@ function newProject() {
   let cwd = S.home; const name = el('input', { type: 'text', 'aria-label': 'Project name', placeholder: 'Name', required: true });
   const where = el('button.btn.path', { type: 'button', title: cwd, onclick: async () => { const f = await chooseFolder(); if (f) { cwd = f; where.textContent = f; where.title = f; if (!name.value) name.value = f.split(/[\\/]/).filter(Boolean).pop(); } } }, cwd);
   const track = el('input', { type: 'checkbox', role: 'switch', checked: true });
+  let mode = S.settings.mode || 'ask'; const may = el('button.btn', { type: 'button', title: 'What its chats may do without asking', onclick: () => menu(may, modeList(mode, k => { mode = k; may.textContent = MODES[k][0]; })) }, MODES[mode][0]);
   const d = sheet(el('dialog.card', {}, el('h3', {}, 'New project'), el('form', { method: 'dialog', onsubmit: async () => {
-    const p = await call('createProject', { name: name.value.trim(), ...(can('chats', 'full') ? { cwd } : {}) }); S.projects.set(p.id, p); S.tab = 'chats'; if (can('chats', 'full') && track.checked) await call('addBrief', p.id).catch(() => {}); openProject(p.id);
+    let p = await call('createProject', { name: name.value.trim(), ...(can('chats', 'full') ? { cwd } : {}) }); if (can('chats', 'full')) p = await call('updateProject', p.id, { mode }); S.projects.set(p.id, p); S.tab = 'chats'; if (can('chats', 'full') && track.checked) await call('addBrief', p.id).catch(() => {}); openProject(p.id);
   } },
-    name, can('chats', 'full') ? [el('label.line', {}, 'Folder its chats work in', where), el('label.switch.wide', {}, el('span', {}, 'Keep a project brief', el('small', {}, 'Goal, milestones, to-dos, rules and a map, in a folder “project-brief”. Git leaves it alone.')), track)] : null, el('div.go', {}, el('button.btn.main', { type: 'submit' }, 'Create project'), el('button.btn', { type: 'button', onclick: () => d.close() }, 'Cancel')))));
+    name, can('chats', 'full') ? [el('label.line', {}, 'Folder its chats work in', where), el('label.line', {}, 'Access of its chats', may), el('label.switch.wide', {}, el('span', {}, 'Keep a project brief', el('small', {}, 'Goal, milestones, to-dos, rules and a map, in a folder “project-brief”. Git leaves it alone.')), track)] : null, el('div.go', {}, el('button.btn.main', { type: 'submit' }, 'Create project'), el('button.btn', { type: 'button', onclick: () => d.close() }, 'Cancel')))));
   name.focus();
 }
 

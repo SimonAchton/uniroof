@@ -6,7 +6,7 @@ const boardShown = () => !!S.proj && S.board === S.proj;
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 const onDay = d => { const x = new Date(d + 'T12:00'); return x.toLocaleDateString([], { day: 'numeric', month: 'short', ...(x.getFullYear() === new Date().getFullYear() ? {} : { year: 'numeric' }) }); };
 const withCode = t => t.split(/(`[^`]+`)/).filter(Boolean).map(x => x.length > 2 && x.startsWith('`') && x.endsWith('`') ? el('code', {}, x.slice(1, -1)) : x);
-const boardBar = (done, total) => el('span.bar', {}, el('i', { style: `width:${total ? Math.round(100 * done / total) : 0}%` }));
+const boardBar = (done, total) => el('span.gauge', {}, el('i', { style: `width:${total ? Math.round(100 * done / total) : 0}%` }));
 
 function boardTabs(p) {
   const s = briefs.get(p.id)?.s; const tab = (on, name, kids, run) => el('button', { role: 'tab', 'aria-selected': String(on), title: name, onclick: run }, ...kids);

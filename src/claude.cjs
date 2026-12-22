@@ -1,7 +1,7 @@
 'use strict';
 // Claude chats: runs Anthropic's own Claude Code program (bundled with the Agent SDK) with the user's own sign-in.
 const fs = require('node:fs'); const path = require('node:path'); const os = require('node:os'); const { spawn } = require('node:child_process');
-const { cleanEnv, attached } = require('./env.cjs'); const { peerTools, instructions, OURS, SENDS, describe: ours } = require('./peer-tools.cjs'); const usage = require('./usage.cjs');
+const { cleanEnv, attached } = require('./env.cjs'); const { peerTools, instructions, OURS, SENDS, describe: ours } = require('./peer-tools.cjs'); const usage = require('./usage.cjs'); const pictures = require('./pictures.cjs'); const transcript = require('./transcript.cjs');
 const { Program } = require('./claude-program.cjs');
 const { WIN, fold } = require('./platform.cjs');
 const IDLE_MS = 15 * 60e3;
@@ -20,6 +20,7 @@ function describe(name, i = {}) {
     Agent: `Helper: ${i.description}${i.model ? ` (${i.model}${i.effort ? ', ' + i.effort : ''})` : ''}`, Skill: `Used skill ${i.skill}`,
   })[name] || name.replace(/^mcp__/, '').replace(/__/g, ': ');
 }
+const looked = (name, i) => name === 'Read' && pictures.IS.test(i?.file_path || '') ? { pics: [i.file_path] } : {}; // a picture that was read is shown
 function detail(name, i = {}) {
   if (i.command) return i.command;
   if (name === 'Edit') return `${i.file_path}\n- ${String(i.old_string).replace(/\n/g, '\n- ')}\n+ ${String(i.new_string).replace(/\n/g, '\n+ ')}`;
@@ -99,13 +100,13 @@ class Claude {
         if (b.type === 'text' && !run.streamed.has(m.message.id) && b.text.trim() && !m.error) this.hub.put(chat.id, { id: `${m.message.id}:t${n}`, kind: 'assistant', text: b.text });
         if (b.type === 'tool_use' && this.todo(chat, run, b)) return;
         if (b.type === 'tool_use' && !['AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode'].includes(b.name) && !SENDS.some(n => b.name === 'mcp__uniroof__' + n))
-          this.hub.put(chat.id, { id: b.id, kind: 'tool', title: describe(b.name, b.input), detail: cap(detail(b.name, b.input)), status: 'running', live: true }, false);
+          this.hub.put(chat.id, { id: b.id, kind: 'tool', title: describe(b.name, b.input), detail: cap(detail(b.name, b.input)), status: 'running', live: true, ...looked(b.name, b.input) }, false);
       });
     }
     if (m.type === 'user' && Array.isArray(m.message.content)) {
       for (const b of m.message.content) if (b.type === 'tool_result' && run.newTask?.has(b.tool_use_id)) { const id = flat(b.content).match(/#(\w+)/)?.[1]; if (id) { run.todos.set(id, run.newTask.get(b.tool_use_id)); this.showTodos(chat, run); } run.newTask.delete(b.tool_use_id); }
-      for (const b of m.message.content) if (b.type === 'tool_result' && this.hub.items(chat.id).some(i => i.id === b.tool_use_id))
-        this.hub.put(chat.id, { id: b.tool_use_id, status: b.is_error ? 'failed' : 'done', output: cap(flat(b.content)), live: false });
+      for (const b of m.message.content) { const tool = b.type === 'tool_result' && this.hub.items(chat.id).find(i => i.id === b.tool_use_id); if (!tool) continue; const pics = tool.pics ? [] : pictures.within(b.content);
+        this.hub.put(chat.id, { id: b.tool_use_id, status: b.is_error ? 'failed' : 'done', output: cap(flat(b.content)), live: false, ...(pics.length ? { pics } : {}) }); }
     }
     if (m.type === 'result') {
       const text = m.result ?? (m.errors || []).join('\n'); const d = run.done; run.done = null; run.todos.clear(); if (!d) return; if (!m.is_error) this.measure(chat, run);
@@ -242,17 +243,21 @@ class Claude {
     return (await listSessions({ limit, includeProgrammatic: false })).map(s => ({ provider: 'claude', id: s.sessionId, title: s.customTitle || s.summary || s.firstPrompt || 'Untitled', cwd: s.cwd, updatedAt: s.lastModified }));
   }
   async changedAt(chat) { const { getSessionInfo } = await this.sdk; return (await getSessionInfo(chat.session, { dir: chat.cwd }))?.lastModified || 0; }
-  async readHistory(h) {
-    const { getSessionMessages } = await this.sdk; const items = [];
+  // look: only for a look, so just the newest pictures are taken out of the file.
+  async readHistory(h, look) {
+    const items = []; const file = transcript.find(path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'projects'), h.id);
+    const rows = file ? await transcript.read(file) : (await (await this.sdk).getSessionMessages(h.id, h.cwd ? { dir: h.cwd } : {})).filter(m => m.type !== 'system').map(m => ({ uuid: m.uuid, type: m.type, content: m.message?.content }));
     const tidy = t => t.replace(/<system-reminder[^>]*>[\s\S]*?<\/system-reminder[^>]*>/g, '').replace(/<\/?(command-[a-z]+|local-command-[a-z]+)>/g, ' ').trim();
-    for (const m of (await getSessionMessages(h.id, h.cwd ? { dir: h.cwd } : {})).slice(-400)) {
-      if (m.type === 'system') continue;
-      const c = m.message?.content; const blocks = typeof c === 'string' ? [{ type: 'text', text: c }] : c || [];
+    rows.forEach((m, at) => {
+      if (m.type === 'shortened') { items.push({ id: m.uuid, kind: 'note', cut: true, text: 'Shortened here for the AI, to free up room.' }); return; }
+      const c = m.content; const blocks = typeof c === 'string' ? [{ type: 'text', text: c }] : c || []; const first = items.length;
       blocks.forEach((b, n) => {
-        if (b.type === 'text' && tidy(b.text)) items.push({ id: `${m.uuid}:${n}`, kind: m.type, text: tidy(b.text) });
-        if (b.type === 'tool_use') items.push({ id: b.id, kind: 'tool', title: describe(b.name, b.input), detail: cap(detail(b.name, b.input), 4000), status: 'done' });
+        if (b.type === 'text' && tidy(b.text) && !/^\s*<task-notification>/.test(b.text)) items.push({ id: `${m.uuid}:${n}`, kind: m.type, text: tidy(b.text) });
+        if (b.type === 'tool_use') items.push({ id: b.id, kind: 'tool', title: describe(b.name, b.input), detail: cap(detail(b.name, b.input), 4000), status: 'done', ...looked(b.name, b.input) });
       });
-    }
+      const pics = blocks.filter(b => b.type === 'image'); if (m.type !== 'user' || !pics.length) return; const files = pics.map(b => ({ name: 'Picture', path: !look || at > rows.length - 400 ? pictures.keep(b.source?.data, b.source?.media_type) : null }));
+      if (items.length > first) items[first].files = files; else items.push({ id: `${m.uuid}:p`, kind: 'user', text: '', files });
+    });
     return items;
   }
 }

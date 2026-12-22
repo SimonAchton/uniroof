@@ -26,6 +26,7 @@ class Store {
     for (const line of raw.split('\n')) { if (!line) continue; try { const i = JSON.parse(line); if (i.moved) map.delete(i.id); map.set(i.id, i); } catch { /* cut-off last line */ } }
     return [...map.values()];
   }
+  write(id, items) { const f = this.itemsFile(id); fs.writeFileSync(f + '.tmp', items.map(i => JSON.stringify(i) + '\n').join('')); fs.renameSync(f + '.tmp', f); }
   removeItems(id) { fs.rmSync(this.itemsFile(id), { force: true }); }
 }
 module.exports = { Store };

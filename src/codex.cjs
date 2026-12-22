@@ -2,6 +2,7 @@
 // GPT chats: talks to OpenAI's own Codex program ("codex app-server") with its sign-in: the one the ChatGPT/Codex desktop app installed, or the Codex command line program.
 const fs = require('node:fs'); const path = require('node:path'); const os = require('node:os'); const readline = require('node:readline'); const { spawn } = require('node:child_process');
 const { cleanEnv, attached } = require('./env.cjs'); const { instructions, SENDS, describe: ours } = require('./peer-tools.cjs'); const usage = require('./usage.cjs'); const { WIN, MAC } = require('./platform.cjs'); const { locate } = require('./agents.cjs');
+const pictures = require('./pictures.cjs');
 const IMAGE = /\.(png|jpe?g|gif|webp)$/i;
 const cap = (s, n = 20000) => s && s.length > n ? s.slice(0, n) + '\n… (shortened)' : s || '';
 const coded = (msg, code) => Object.assign(new Error(msg), { code });
@@ -33,6 +34,7 @@ function plain(cmd = '') {
 }
 const model = m => (m || '').replace(/^gpt-([\d.]+)-(\w)(\w*)$/, (_, v, a, b) => `GPT-${v} ${a.toUpperCase()}${b}`);
 
+const some = pics => pics.length ? { pics } : {};
 // One Codex item -> one transcript item, used both live and for existing chats.
 function mapItem(it) {
   const status = { inProgress: 'running', completed: 'done', failed: 'failed', declined: 'declined' }[it.status] || 'done';
@@ -49,9 +51,10 @@ function mapItem(it) {
         if (SENDS.includes(it.tool) && status !== 'failed') return null; // shown as its own "sent" card
         return { kind: 'tool', title: ours(it.tool, it.arguments), status, output: cap(it.error?.message) };
       }
-      return { kind: 'tool', title: `${it.server}: ${it.tool}`, detail: cap(JSON.stringify(it.arguments, null, 2)), output: cap(it.error?.message || (it.result?.content || []).map(c => c.text || '').join('\n')), status };
+      return { kind: 'tool', title: `${it.server}: ${it.tool}`, ...some(pictures.within(it.result?.content)), detail: cap(JSON.stringify(it.arguments, null, 2)), output: cap(it.error?.message || (it.result?.content || []).map(c => c.text || '').join('\n')), status };
     case 'webSearch': return { kind: 'tool', title: `Searched the web${it.query ? ': ' + it.query : ''}`, status: 'done' };
-    case 'imageGeneration': return { kind: 'tool', title: 'Made an image', detail: it.savedPath || '', status };
+    case 'imageGeneration': return { kind: 'picture', text: '', status, files: it.savedPath ? [{ path: pictures.keepFile(it.savedPath) || it.savedPath, name: path.basename(it.savedPath) }] : [] };
+    case 'imageView': return { kind: 'tool', title: `Looked at ${path.basename(it.path)}`, detail: it.path, status, pics: [it.path] };
     default: return null;
   }
 }
@@ -263,9 +266,13 @@ class Codex {
     do { const r = await this.call('thread/list', { limit: Math.min(100, limit - out.length), cursor, sortKey: 'updated_at' }); out.push(...r.data); cursor = r.nextCursor; } while (cursor && out.length < limit);
     return out.map(t => ({ provider: 'gpt', id: t.id, title: t.name || t.preview.replace(/\s+/g, ' ').slice(0, 80) || 'Untitled', cwd: t.cwd, updatedAt: t.updatedAt * 1000 }));
   }
-  async readHistory(h) {
-    const r = await this.call('thread/turns/list', { threadId: h.id, limit: 60, sortDirection: 'desc', itemsView: 'full' });
-    return r.data.reverse().flatMap(t => t.items.map(i => { const x = mapItem(i); return x && { id: `${t.id}:${i.id}`, ...x }; }).filter(Boolean));
+  async readHistory(h, look) {
+    const out = []; let cursor = null; const sent = i => (i.content || []).map(c => c.type === 'localImage' ? { path: look ? c.path : pictures.keepFile(c.path) || c.path, name: path.basename(c.path) } : c.type === 'image' ? { path: pictures.keep(...(/^data:(image\/\w+);base64,([^]+)$/.exec(c.url || '') || []).slice(1).reverse()), name: 'Picture' } : null).filter(Boolean);
+    do {
+      const r = await this.call('thread/turns/list', { threadId: h.id, limit: 30, cursor, sortDirection: 'desc', itemsView: 'full' }); cursor = r.data.length ? r.nextCursor : null;
+      for (const t of r.data) out.push(t.items.map(i => { const files = i.type === 'userMessage' ? sent(i) : []; const x = i.type === 'contextCompaction' ? { kind: 'note', cut: true, text: 'Shortened here for the AI, to free up room.' } : mapItem(i) || (files.length ? { kind: 'user', text: '' } : null); return x && { id: `${t.id}:${i.id}`, ...x, ...(files.length ? { files } : {}), ...(x.output ? { output: x.output.slice(0, 4000) } : {}) }; }).filter(Boolean));
+    } while (cursor);
+    return out.reverse().flat();
   }
 }
 module.exports = { Codex, findCodex };

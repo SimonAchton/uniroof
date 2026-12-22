@@ -5,10 +5,13 @@ A desktop app for Windows, macOS and Linux that puts Claude, GPT and other codin
 - All your chats in one list, whichever AI they use. Chats can message each other.
 - Each message goes to the model that fits it best, or costs least: quick questions to small models, hard work to the strongest ones. See [docs/MODEL_ROUTING.md](docs/MODEL_ROUTING.md).
 - Projects: a group view of several chats, with an optional project manager chat that hands out the work.
-- You can bring in chats you already have in Claude Code and Codex.
+- You can bring in chats you already have in Claude Code and Codex, with their whole history and pictures, also what came before they were compacted.
+- Chats can link to each other, and a project manager shows which of its chats wait for you.
+- Pictures show in the conversation: yours, the ones an AI makes or looks at, and screenshots from its tools.
+- A warning before you change the model in the middle of a chat, because the new one has to read the conversation again.
 - Select text in a chat or file to quote it, comment on it, or ask about it in a new chat or a branch.
 - Pin chats and projects, sort chats into groups, and drag them where they belong.
-- Five access modes: ask first, edit files, auto (a second AI check looks at risky steps), plan only, and bypass permissions. Give a chat or a whole project access to more folders.
+- Five access modes: ask first, edit files, auto (a second AI check looks at risky steps), plan only, and bypass permissions. Set the mode for one chat or a whole project. Give a chat or a whole project access to more folders.
 - Search inside every chat, including the ones in Claude Code and Codex, and branch a new chat from any reply.
 - Review changes piece by piece: keep one, undo another.
 - An overview for each project: goal, milestones with the day they were reached or are expected, to-dos, rules, latest decisions and which chats are working. It is kept in a few short files that you and every chat read and update, outside git unless you say otherwise.
