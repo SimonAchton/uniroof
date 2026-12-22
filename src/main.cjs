@@ -1,17 +1,18 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, dialog, shell, Notification, nativeTheme, Menu } = require('electron');
-const path = require('node:path'); const fs = require('node:fs'); const { execFile } = require('node:child_process'); const os = require('node:os'); const { pathToFileURL } = require('node:url');
+const { app, BrowserWindow, ipcMain, dialog, shell, Notification, nativeTheme, nativeImage, Menu } = require('electron');
+const path = require('node:path'); const fs = require('node:fs'); const { execFile } = require('node:child_process'); const os = require('node:os');
 // The app was called Switchboard until 21 Dec 2026 (briefly Trilume): its folders keep being used until ones with the new name exist, so no chat loses its path.
 const prefer = (now, was) => fs.existsSync(now) || !fs.existsSync(was) ? now : was;
 const DATA = process.env.UNIROOF_DATA || prefer(path.join(os.homedir(), '.uniroof'), path.join(os.homedir(), '.switchboard'));
 app.setPath('userData', path.join(DATA, 'window')); app.setAppUserModelId('Uniroof');
 const { search, Index } = require('./search.cjs'); const brief = require('./brief.cjs'); const copies = require('./copies.cjs'); const { instructions } = require('./peer-tools.cjs'); const { Store } = require('./store.cjs'); const { Hub, NAMES, uid } = require('./hub.cjs'); const { Claude } = require('./claude.cjs'); const { Codex } = require('./codex.cjs'); const { PeerHttp } = require('./mcp-http.cjs'); const { Acp } = require('./acp.cjs'); const agentKit = require('./agents.cjs'); const { Accounts } = require('./accounts.cjs'); const { Router } = require('./router.cjs'); const { Terminals } = require('./panes/terminal.cjs'); const { Browser } = require('./panes/browser.cjs'); const files = require('./panes/files.cjs');
-const { shape, state, act } = require('./shape.cjs'); const { Program } = require('./claude-program.cjs');
+const { shape, state, act } = require('./shape.cjs'); const { Program } = require('./claude-program.cjs'); const { Computers } = require('./computers.cjs'); const { Far } = require('./far.cjs'); const { share, Sign } = require('./share.cjs'); const remoteChats = require('./remote-chats.cjs');
 
-let win, hub, peer, program;
+const callers = new Map(); // which calls each window may make
+let win, hub, peer, program, far, sign, sure = false; // sure: the user chose to quit although chats are working
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
-  app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
+  app.on('second-instance', () => { if (win && !win.isDestroyed()) { if (win.isMinimized()) win.restore(); win.focus(); } });
   app.whenReady().then(start).catch(e => { dialog.showErrorBox('Uniroof could not start', e.stack || e.message); app.quit(); });
 }
 
@@ -25,7 +26,8 @@ async function start() {
   Accounts.tidy(own, hub.providers); hub.router = new Router(hub); for (const a of agentKit.catalogue(hub.store.data.settings)) addAgent(a);
   instructions.extra = c => { const p = c.projectId && hub.projects.find(x => x.id === c.projectId); return p?.brief && brief.state(p.cwd) ? brief.guide(p.name, path.join(p.cwd, brief.DIR), c.role === 'manager') : ''; };
   const guide = instructions.extra; instructions.extra = c => { const l = hub.dirs(c); return guide(c) + (l.length ? `\n\nBesides the chat's own folder, the user gave this chat access to these folders:\n${l.map(d => '- ' + d).join('\n')}` : ''); };
-  hub.terminals = new Terminals(hub); hub.browser = new Browser(hub, () => win); hub.on('closed', id => { hub.terminals.closeOwner(id); hub.browser.close(id); });
+  hub.terminals = new Terminals(hub); hub.browser = new Browser(hub, () => win); hub.computers = new Computers(hub, DATA, small); hub.on('used', used); far = new Far({ computers: hub.computers, handle: allowed, dress, local: { act, state, saveImage: (...a) => API.saveImage(...a), setting: (...a) => API.setting(...a) }, theme: () => hub.store.data.settings });
+  hub.computers.hooks = { ...remoteChats.chats(hub, API, DATA), screen: share, control: true }; sign = new Sign(w => allowed(w, name => { if (name !== 'hostStop') throw new Error('Not allowed.'); return API.hostStop(); })); hub.on('event', e => { if (e.type === 'computers') sign.set(e.state.host.views.filter(v => v.kind !== 'chats' && !(v.peek && e.state.host.running.some(j => j.by === v.name))).map(v => ({ name: v.name, control: v.kind === 'control' }))); }); if (hub.computers.s.host) hub.computers.setHost(true); hub.on('closed', id => { hub.terminals.closeOwner(id); hub.browser.close(id); });
   nativeTheme.themeSource = hub.store.data.settings.theme || 'system';
   hub.on('event', e => { if (win && !win.isDestroyed()) win.webContents.send('event', e); });
   hub.on('attention', c => notify(c, 'Needs your answer'));
@@ -34,28 +36,36 @@ async function start() {
   const b = hub.store.data.settings.bounds || { width: 1280, height: 860 };
   win = new BrowserWindow({ ...b, minWidth: 720, minHeight: 480, title: 'Uniroof', autoHideMenuBar: true, show: false, transparent: true, frame: false, icon: path.join(__dirname, '..', 'ui', 'icon.ico'),
     backgroundColor: '#00000000', webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false } });
-  shape(win, s => win.webContents.send('event', { type: 'window', ...s })); win.once('ready-to-show', () => win.show());
-  const page = pathToFileURL(path.join(__dirname, '..', 'ui', 'index.html')).href;
-  win.webContents.setWindowOpenHandler(({ url }) => { external(url); return { action: 'deny' }; });
-  win.webContents.on('will-navigate', (e, url) => { if (url !== page) { e.preventDefault(); external(url); } });
+  dress(win, true); allowed(win, (name, args) => { if (!Object.hasOwn(API, name)) throw new Error('Not allowed.'); return API[name](...args); }); win.once('ready-to-show', () => win.show()); win.on('closed', () => { sign.set([]); far.closeAll(); win = null; app.quit(); }); // also ends what other computers have open here
   win.webContents.session.setPermissionRequestHandler((_, p, cb) => cb(p === 'clipboard-sanitized-write'));
+  let stuck = false; win.on('unresponsive', () => { stuck = true; }); win.on('responsive', () => { stuck = false; });
   win.on('close', e => {
-    const busy = hub.list().filter(c => c.busy).length;
-    if (busy && dialog.showMessageBoxSync(win, { type: 'question', buttons: ['Keep open', 'Quit'], defaultId: 0, cancelId: 0, message: `${busy} chat${busy > 1 ? 's are' : ' is'} still working.`, detail: 'Quitting stops the work. The conversation so far is saved.' }) === 0) { e.preventDefault(); return; }
+    const busy = hub.list().filter(c => c.busy); // the window asks in a card of its own; only a window that hangs cannot
+    if (busy.length && !sure && !win.webContents.isCrashed() && !stuck) { e.preventDefault(); if (win.isMinimized()) win.restore(); win.show(); win.focus(); win.webContents.send('event', { type: 'quit', chats: busy.map(c => ({ title: c.title, helper: !!c.parent })) }); return; }
     if (!win.isMaximized() && !win.isMinimized()) hub.store.data.settings.bounds = win.getBounds();
   });
-  await win.loadURL(page);
+  await win.loadFile(path.join(__dirname, '..', 'ui', 'index.html'));
 }
+// Every window stays on its own page, opens links in the user's browser, and may only make the calls given to it.
+function dress(w, round) { const { webContents: x } = w; if (round) shape(w, s => x.send('event', { type: 'window', ...s })); x.setWindowOpenHandler(({ url }) => { external(url); return { action: 'deny' }; }); x.on('will-navigate', (e, url) => { if (url !== x.getURL()) { e.preventDefault(); external(url); } }); }
+function allowed(w, run) { const { id } = w.webContents; callers.set(id, run); w.on('closed', () => callers.delete(id)); }
 app.on('window-all-closed', () => app.quit());
 // Everything is saved and every program we started is ended, then the process stops at once: waiting for Windows to tidy up shells can hang and would block the next start.
 let leaving = false;
 app.on('will-quit', async e => {
   if (!hub || leaving) return; leaving = true; e.preventDefault(); hub.store.flush(); const pids = [...hub.providers.gpt.pids(), ...hub.terminals.pids(), ...Object.values(hub.providers).filter(x => x instanceof Acp).flatMap(x => x.pids())].filter(Boolean);
   const kill = pids.length ? new Promise(r => execFile('taskkill', ['/f', '/t', ...pids.flatMap(p => ['/pid', String(p)])], { windowsHide: true }, r)) : null;
-  hub.providers.claude.closeAll(); peer.stop(); await Promise.race([Promise.all([kill, ...hub.browser.sessions().map(s => { s.flushStorageData(); return s.cookies.flushStore(); })]).catch(() => {}), new Promise(r => setTimeout(r, 3000))]);
+  hub.providers.claude.closeAll(); peer.stop(); const others = hub.computers.quit(); await Promise.race([Promise.all([kill, others, ...hub.browser.sessions().map(s => { s.flushStorageData(); return s.cookies.flushStore(); })]).catch(() => {}), new Promise(r => setTimeout(r, 3000))]);
   hub.store.flush(); process.kill(process.pid);
 });
 
+// Pictures of a screen are made smaller before an AI looks at them.
+function small(b) { const i = nativeImage.createFromBuffer(b); if (i.isEmpty()) throw new Error('The picture of the screen could not be read.'); return { data: (i.getSize().width > 1568 ? i.resize({ width: 1568, quality: 'best' }) : i).toJPEG(85), ext: '.jpg', type: 'image/jpeg' }; }
+let usedAt = 0; function used(e) { // another computer does something here: the window shows it, and a notice when the window is not in front
+  if (e.type === 'ask' && win && !win.isFocused() && Notification.isSupported()) { const n = new Notification({ title: `${e.name} wants to run a command here`, body: e.command.slice(0, 200) }); n.on('click', () => { win.show(); win.focus(); }); n.show(); return; }
+  const text = { views: e.opened && `${e.name} ${{ chats: 'opened your chats', screen: 'sees this screen', control: 'controls this computer' }[e.opened]}`, paired: `Paired with ${e.name}`, run: `${e.name} runs a command here`, screen: `${e.name} took a picture of this screen` }[e.type]; if (!text) return; if (e.type !== 'run') hub.emit('event', { type: 'used', text });
+  if (win && !win.isFocused() && Date.now() - usedAt > 600000 && Notification.isSupported()) { usedAt = Date.now(); const n = new Notification({ title: 'Uniroof', body: text }); n.on('click', () => { win.show(); win.focus(); }); n.show(); }
+}
 function external(url) { if (/^https?:\/\//i.test(url)) shell.openExternal(url); }
 function notify(c, body) {
   if (!win || c.parent || win.isFocused() || !Notification.isSupported()) return;
@@ -79,6 +89,8 @@ const API = {
   webState: o => hub.browser.state(o), webGo: (o, what, url) => { place(o); return hub.browser.go(o, what, url); }, webPlace: (o, b) => { const z = win.webContents.getZoomFactor(); hub.browser.place(o, b && { x: b.x * z, y: b.y * z, width: b.width * z, height: b.height * z }); }, webPicture: o => hub.browser.picture(o), webFile: (o, rel) => hub.browser.openFile(o, files.inside(place(o), rel)),
   dir: (o, rel) => files.dir(place(o), rel), readFile: (o, rel) => files.read(place(o), rel), findFile: (o, q) => files.find(place(o), q), changes: o => files.changes(place(o)), undoChange: (o, rel, state, hunk) => files.undo(place(o), rel, state, hunk, f => shell.trashItem(f)),
   openFile: async (o, rel) => { const f = files.inside(place(o), rel); if (/\.(exe|bat|cmd|com|msi|ps1|vbs|js|jse|wsf|scr|lnk|reg|hta)$/i.test(f)) shell.showItemInFolder(f); else { const e = await shell.openPath(f); if (e) throw new Error(e); } }, showFile: (o, rel) => shell.showItemInFolder(files.inside(place(o), rel)),
+  computers: () => hub.computers.state(), computersLook: () => hub.computers.refresh(), computersAround: () => hub.computers.around(), computerPair: (to, code) => hub.computers.pair(to, code), computerSet: (id, p) => hub.computers.set(id, p), computerRemove: id => { far.closeAll(id); return hub.computers.remove(id); }, openChats: id => far.chats(id), openScreen: id => far.screen(id), computerStop: (id, job) => hub.computers.stop(id, job),
+  hostSet: on => hub.computers.setHost(on), hostCode: () => hub.computers.code(), hostRemove: id => hub.computers.host?.remove(id), hostStop: () => { hub.computers.host?.halt(); }, hostLevel: (id, l) => hub.computers.host?.set(id, l), hostResume: id => hub.computers.host?.resume(id), hostAnswer: (job, yes, always) => hub.computers.allow(job, yes, always),
   agents: () => agentList(),
   setAgent: (id, on) => { const s = hub.store.data.settings.agents; s.on = s.on.filter(x => x !== id); if (on) { if (!agentList().some(a => a.id === id)) throw new Error('Unknown agent.'); s.on.push(id); } return toldAgents(); },
   addAgent: (name, command) => {
@@ -98,7 +110,7 @@ const API = {
     const f = o.from && hub.chat(o.from); const c = hub.create({ ...mode(), ai: o.ai, projectId: f ? f.projectId : o.projectId, cwd: f ? f.cwd : o.projectId ? hub.project(o.projectId).cwd : o.cwd || folder() });
     if (f) { Object.assign(c, { groupId: f.groupId, dirs: f.dirs, copyOf: f.copyOf, branch: f.branch }); hub.changed(c); } return hub.view(c);
   },
-  window: what => act(win, what), createGroup: name => hub.createGroup(name), updateGroup: (id, p) => hub.updateGroup(id, p), removeGroup: id => hub.removeGroup(id),
+  window: what => act(win, what), quit: () => { sure = true; win.close(); }, createGroup: name => hub.createGroup(name), updateGroup: (id, p) => hub.updateGroup(id, p), removeGroup: id => hub.removeGroup(id),
   separate: async id => {
     const c = hub.chat(id); if (c.session || c.busy || hub.items(id).length) throw new Error('Only a chat that has not started yet can move to its own copy.');
     const r = await files.separate(c.cwd, path.join(DATA, 'worktrees'), c.id); hub.terminals.closeOwner(id); c.copyOf = c.cwd; c.cwd = r.cwd; c.branch = r.branch; hub.changed(c);
@@ -158,6 +170,6 @@ const API = {
   openFolder: cwd => fs.existsSync(cwd) ? shell.openPath(cwd) : Promise.reject(new Error('That folder does not exist yet.')),
 };
 ipcMain.handle('api', async (e, name, args) => {
-  if (e.sender !== win?.webContents || !Object.hasOwn(API, name)) return { error: 'Not allowed.' };
-  try { return { value: await API[name](...args) }; } catch (err) { return { error: err.message || String(err), code: err.code }; }
+  const run = callers.get(e.sender.id); if (!run || e.senderFrame !== e.sender.mainFrame) return { error: 'Not allowed.' };
+  try { return { value: await run(name, args) }; } catch (err) { return { error: err.message || String(err), code: err.code }; }
 });

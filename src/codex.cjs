@@ -132,7 +132,7 @@ class Codex {
     const p = m.params || {}; let tid = p.threadId;
     while (tid && !this.threads.has(tid) && this.parents.has(tid)) tid = this.parents.get(tid); // helper agents ask through their parent chat
     const t = this.threads.get(tid); const ask = a => t ? this.hub.ask(t.chatId, a) : Promise.resolve(null);
-    const decide = async a => { const r = await ask({ ask: 'permission', always: true, ...a }); return { decision: { allow: 'accept', always: 'acceptForSession' }[r?.decision] || (r ? 'decline' : 'cancel') }; };
+    const decide = async a => { const r = await ask({ ask: 'permission', always: true, ...a }); return { decision: r?.decision === 'allow' ? 'accept' : r?.decision === 'always' ? 'acceptForSession' : r ? 'decline' : 'cancel' }; };
     switch (m.method) {
       case 'currentTime/read': return { currentTimeAt: Math.floor(Date.now() / 1000) };
       case 'item/commandExecution/requestApproval':
@@ -172,7 +172,7 @@ class Codex {
     const sol = await this.family('sol').catch(() => null); const luna = await this.family('luna').catch(() => null); const astra = await this.family('astra').catch(() => null);
     const sizes = sol && luna && astra ? `\n- Model for each built-in helper agent: ${luna} at low effort for lookups, searches and simple edits; ${sol} at medium effort for ordinary work; ${astra} at high effort only for hard problems.` : '';
     const base = { cwd: chat.cwd, approvalPolicy: approval(chat.mode), approvalsReviewer: reviewer(chat.mode), sandbox: SANDBOX[chat.mode], developerInstructions: instructions(chat) + sizes,
-      config: { 'mcp_servers.uniroof': this.peer.config(chat.id), project_doc_fallback_filenames: ['CLAUDE.md'], project_doc_max_bytes: 65536, ...(sol ? { 'agents.default_subagent_model': sol, 'agents.default_subagent_reasoning_effort': 'medium' } : {}) }, ...(want.model ? { model: want.model } : {}) };
+      config: { 'mcp_servers.uniroof': { ...this.peer.config(chat.id), tool_timeout_sec: 1800 }, project_doc_fallback_filenames: ['CLAUDE.md'], project_doc_max_bytes: 65536, ...(sol ? { 'agents.default_subagent_model': sol, 'agents.default_subagent_reasoning_effort': 'medium' } : {}) }, ...(want.model ? { model: want.model } : {}) };
     const r = chat.session ? await this.call('thread/resume', { threadId: chat.session, excludeTurns: true, ...base })
       : chat.forkFrom ? await this.call('thread/fork', { threadId: chat.forkFrom, excludeTurns: true, ...base })
         : await this.call('thread/start', base);

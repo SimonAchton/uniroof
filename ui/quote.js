@@ -14,7 +14,7 @@ function showPick(sel, ...kids) {
   const up = r.top - h - 8 > m.top + 50; p.style.left = Math.max(m.left + 8, Math.min(r.left + r.width / 2 - w / 2, m.right - w - 8)) + 'px'; p.style.top = (up ? r.top - h - 8 : Math.min(r.bottom + 8, innerHeight - h - 12)) + 'px'; p.style.setProperty('--from', up ? 'bottom' : 'top'); covering();
 }
 function offer() {
-  const sel = selected(); if (!sel) return hidePick(); const b = (name, text, title, run) => el('button', { title, onpointerdown: e => e.preventDefault(), onclick: () => run(sel) }, icon(name), text); const end = S.proj || sel.from ? null : endOf(sel.item);
+  if (!can('chats', 'use')) return; const sel = selected(); if (!sel) return hidePick(); const b = (name, text, title, run) => el('button', { title, onpointerdown: e => e.preventDefault(), onclick: () => run(sel) }, icon(name), text); const end = S.proj || sel.from ? null : endOf(sel.item);
   showPick(sel, S.preview ? null : b('quote', 'Quote', 'Put this in your message', x => { addQuote(x); hidePick(); }), S.preview ? null : b('message-square-plus', 'Comment', 'Write a comment on this. Collect several, then send them together.', comment),
     b('square-pen', 'New chat', 'Ask about this in a new chat. Only the selected text goes along.', askElsewhere), end ? b('split', 'Branch', 'Ask about this in a copy of this chat. The conversation up to here goes along.', x => branchWith(x, end)) : null);
 }

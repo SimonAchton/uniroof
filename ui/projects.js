@@ -14,24 +14,24 @@ function drawProjectHead() {
   const p = project(); const all = members(p.id); const boss = all.find(c => c.role === 'manager'); const busy = everyone(p.id).some(c => c.busy);
   $('head').className = 'any'; $('head').replaceChildren(...some([
     el('h1', { title: p.name }, p.name), el('span.where', { title: p.cwd }, '\u200e' + p.cwd),
-    el('span.grow'), p.brief ? briefChip(p) : null, busy ? el('button.btn', { onclick: () => call('stopProject', p.id) }, 'Stop all') : null, el('button.btn', { onclick: () => addChats(p) }, 'Add chats'), iconBtn('ellipsis', 'Project options', e => projectMenu(e, p))]));
+    el('span.grow'), p.brief ? briefChip(p) : null, busy && can('chats', 'use') ? el('button.btn', { onclick: () => call('stopProject', p.id) }, 'Stop all') : null, can('chats', 'full') ? el('button.btn', { onclick: () => addChats(p) }, 'Add chats') : null, can('chats', 'use') ? iconBtn('ellipsis', 'Project options', e => projectMenu(e, p)) : null]));
   $('members').replaceChildren(...all.map(c => el('button', { onclick: () => open(c.id), title: [`Open ${c.title}`, STATES[stateOf(c)]].filter(Boolean).join(' · ') }, dot(c), c.title)),
-    el('label.switch', { title: 'A chat that splits up your requests, hands the parts to the other chats and helpers, and reports back to you.' }, 'Project manager', el('input', { type: 'checkbox', role: 'switch', checked: !!boss, onchange: () => call('setManager', p.id, !boss) })));
+    !can('chats', 'full') ? '' : el('label.switch', { title: 'A chat that splits up your requests, hands the parts to the other chats and helpers, and reports back to you.' }, 'Project manager', el('input', { type: 'checkbox', role: 'switch', checked: !!boss, onchange: () => call('setManager', p.id, !boss) })));
 }
 // How far the project is, from the ticked boxes in its brief's PROGRESS.md. Read again at most every few seconds.
 const briefs = new Map();
 function briefChip(p) {
-  const b = el('button.brief', { title: 'Project brief: plan, progress, to-dos and memory. Click to open its folder.' }); const show = s => { if (!s) return b.replaceChildren(); b.onclick = () => call('openFolder', s.dir); b.replaceChildren(el('span.bar', {}, el('i', { style: `width:${s.total ? Math.round(100 * s.done / s.total) : 0}%` })), s.total ? `${s.done} of ${s.total} done` : 'Brief'); };
+  const b = el('button.brief', { title: 'Project brief: plan, progress, to-dos and memory.' + (S.far ? '' : ' Click to open its folder.') }); const show = s => { if (!s) return b.replaceChildren(); if (!S.far) b.onclick = () => call('openFolder', s.dir); b.replaceChildren(el('span.bar', {}, el('i', { style: `width:${s.total ? Math.round(100 * s.done / s.total) : 0}%` })), s.total ? `${s.done} of ${s.total} done` : 'Brief'); };
   const c = briefs.get(p.id); if (c) show(c.s); if (!c || Date.now() - c.t > 4000) { briefs.set(p.id, { s: c?.s, t: Date.now() }); api.call('brief', p.id).then(s => { briefs.set(p.id, { s, t: Date.now() }); show(s); }, () => {}); }
   return b;
 }
 function projectHello(p) {
-  return el('div.hello', {}, el('h2', {}, p.name), el('p', {}, 'Write what you need and it goes to the chat that fits, or to a new one. Pick a chat under "To" to message it directly.'), el('div.go', {}, el('button.btn', { onclick: () => addChats(p) }, 'Add chats you already have')));
+  return el('div.hello', {}, el('h2', {}, p.name), el('p', {}, 'Write what you need and it goes to the chat that fits, or to a new one. Pick a chat under "To" to message it directly.'), can('chats', 'full') ? el('div.go', {}, el('button.btn', { onclick: () => addChats(p) }, 'Add chats you already have')) : null);
 }
 // Who said it, above each answer in the group view. Clicking replies to that chat.
 function speaker(item) {
   const c = S.chats.get(item.chatId); if (!c) return null;
-  return el(`div.speaker.${item.run?.provider || c.provider || 'any'}`, {}, el('i'), el('button', { onclick: () => open(c.id), title: 'Open this chat' }, c.title), c.parent ? null : el('button.reply-to', { onclick: () => setTarget(c.id) }, 'Reply'));
+  return el(`div.speaker.${item.run?.provider || c.provider || 'any'}`, {}, el('i'), el('button', { onclick: () => open(c.id), title: 'Open this chat' }, c.title), c.parent || !can('chats', 'use') ? null : el('button.reply-to', { onclick: () => setTarget(c.id) }, 'Reply'));
 }
 function setTarget(id) { S.targets.set(S.proj, id); drawProjectBar(); input.focus(); }
 function drawProjectDock() {
@@ -39,7 +39,7 @@ function drawProjectDock() {
   composer(draft, 'any', 'Message the project'); drawProjectBar();
 }
 function drawProjectBar() {
-  const p = project(); if (!p || !bar) return; const to = S.chats.get(S.targets.get(p.id)); const all = members(p.id); const target = to && to.projectId === p.id ? to : null;
+  const p = project(); if (!p || !bar || !can('chats', 'use')) return; const to = S.chats.get(S.targets.get(p.id)); const all = members(p.id); const target = to && to.projectId === p.id ? to : null;
   input.placeholder = target ? `Message ${target.title}` : 'Message the project'; box.className = `box ${target?.provider || 'any'}`;
   bar.replaceChildren(attachBtn(),
     el('button.to', { title: 'Which chat gets the message', onclick: e => menu(e.currentTarget, [{ name: 'Best fit', note: 'The cheapest model picks the chat, or starts a new one.', on: !target, run: () => setTarget(null) }, ...all.map(c => ({ name: c.title, note: NAMES[c.provider] || '', on: c === target, run: () => setTarget(c.id) }))]) }, 'To: ' + (target ? target.title : 'best fit')),
@@ -53,21 +53,21 @@ async function sendToProject(text, files) {
 }
 
 function projectMenu(e, p) {
-  e.preventDefault(); const at = e.currentTarget;
+  e.preventDefault(); const at = e.currentTarget; if (!can('chats', 'use')) return; const all = can('chats', 'full');
   menu(at, [
-    { name: 'New chat in this project', run: () => create(p.id) }, { name: 'Add chats you already have', run: () => addChats(p) },
-    p.brief ? { name: 'Open project brief', run: () => api.call('brief', p.id).then(s => s && call('openFolder', s.dir)) } : { name: 'Add project brief', note: 'Plan, progress, to-dos, memory', run: async () => { await call('addBrief', p.id); briefs.delete(p.id); if (P.side) drawSide(); } },
-    { name: 'Rename', run: () => dialogBox('Rename project', '', p.name, 'Rename', v => v && call('updateProject', p.id, { name: v })) }, { name: p.pinned ? 'Unpin' : 'Pin to top', run: () => call('updateProject', p.id, { pinned: !p.pinned }) }, { name: 'Folders…', note: folderNote(p), run: () => folderMenu(at, p, true) },
+    { name: 'New chat in this project', run: () => create(p.id) }, all ? { name: 'Add chats you already have', run: () => addChats(p) } : null,
+    !all || p.brief && S.far ? null : p.brief ? { name: 'Open project brief', run: () => api.call('brief', p.id).then(s => s && call('openFolder', s.dir)) } : { name: 'Add project brief', note: 'Plan, progress, to-dos, memory', run: async () => { await call('addBrief', p.id); briefs.delete(p.id); if (P.side) drawSide(); } },
+    { name: 'Rename', run: () => dialogBox('Rename project', '', p.name, 'Rename', v => v && call('updateProject', p.id, { name: v })) }, { name: p.pinned ? 'Unpin' : 'Pin to top', run: () => call('updateProject', p.id, { pinned: !p.pinned }) }, all ? { name: 'Folders…', note: folderNote(p), run: () => folderMenu(at, p, true) } : null,
     ...['claude', 'gpt'].filter(many).map(ai => { const pin = accs(ai).find(a => a.id === p.accounts?.[ai])?.id; const set = id => call('updateProject', p.id, { accounts: { ...p.accounts, [ai]: id } });
       return { name: `${NAMES[ai]} account`, note: pin ? accName(ai, pin) : 'Same as everywhere', run: () => menu(at, [{ head: `${NAMES[ai]} account for this project` }, { name: 'Same as everywhere', on: !pin, run: () => set(null) }, ...accs(ai).map(a => ({ name: accName(ai, a.id), on: a.id === pin, run: () => set(a.id) }))]) }; }),
-    { name: 'Remove project…', bad: true, run: () => dialogBox(`Remove "${p.name}"?`, 'Its chats are kept and move back to the ordinary list. Files are not touched.', null, 'Remove project', () => call('removeProject', p.id)) },
+    !all ? null : { name: 'Remove project…', bad: true, run: () => dialogBox(`Remove "${p.name}"?`, 'Its chats are kept and move back to the ordinary list. Files are not touched.', null, 'Remove project', () => call('removeProject', p.id)) },
   ]);
 }
 function newProject() {
   let cwd = S.home; const name = el('input', { type: 'text', 'aria-label': 'Project name', placeholder: 'Name', required: true });
-  const where = el('button.btn.path', { type: 'button', title: cwd, onclick: async () => { const f = await call('pickFolder'); if (f) { cwd = f; where.textContent = f; where.title = f; if (!name.value) name.value = f.split(/[\\/]/).filter(Boolean).pop(); } } }, cwd);
-  const d = sheet(el('dialog.card', {}, el('h3', {}, 'New project'), el('form', { method: 'dialog', onsubmit: async () => { const p = await call('createProject', { name: name.value.trim(), cwd }); S.projects.set(p.id, p); S.tab = 'chats'; openProject(p.id); } },
-    name, el('label.line', {}, 'Folder its chats work in', where), el('div.go', {}, el('button.btn.main', { type: 'submit' }, 'Create project'), el('button.btn', { type: 'button', onclick: () => d.close() }, 'Cancel')))));
+  const where = el('button.btn.path', { type: 'button', title: cwd, onclick: async () => { const f = await chooseFolder(); if (f) { cwd = f; where.textContent = f; where.title = f; if (!name.value) name.value = f.split(/[\\/]/).filter(Boolean).pop(); } } }, cwd);
+  const d = sheet(el('dialog.card', {}, el('h3', {}, 'New project'), el('form', { method: 'dialog', onsubmit: async () => { const p = await call('createProject', { name: name.value.trim(), ...(can('chats', 'full') ? { cwd } : {}) }); S.projects.set(p.id, p); S.tab = 'chats'; openProject(p.id); } },
+    name, can('chats', 'full') ? el('label.line', {}, 'Folder its chats work in', where) : null, el('div.go', {}, el('button.btn.main', { type: 'submit' }, 'Create project'), el('button.btn', { type: 'button', onclick: () => d.close() }, 'Cancel')))));
   name.focus();
 }
 

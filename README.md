@@ -28,6 +28,50 @@ Take the zip from [Releases](https://github.com/SimonAchton/uniroof/releases), u
 
 Uniroof is not made or endorsed by Anthropic or OpenAI.
 
+## Use your other computers
+
+Chats can run commands, copy files, take screen pictures and test a game on several of your computers at once, over your own network. Nothing goes through the internet.
+
+On the other computer:
+
+- **Windows with Uniroof:** open Usage, Computers, and turn on "Let other computers use this one".
+- **A Mac, or anything with Node.js:** run this in a terminal and leave it open:
+
+  ```
+  curl -fsSL https://raw.githubusercontent.com/SimonAchton/uniroof/master/src/computer.cjs -o uniroof-computer.cjs
+  node uniroof-computer.cjs
+  ```
+
+  On a Mac, choose Allow if it asks about incoming connections. Screen pictures also need Screen Recording switched on for the terminal in System Settings.
+
+It shows a code. On the computer you work from, open Usage, Computers, press Pair and type the code. Then ask a chat, for example: "Copy the build to my Mac and test it on both computers for two minutes."
+
+On the computer that is used, you choose for each paired computer what it may do there:
+
+| Level | Chats | Files | Commands | Screen |
+| --- | --- | --- | --- | --- |
+| Look only | read | read | no | see |
+| Chats only | use, always asking there | read | no | no |
+| Ask here first (the start) | use, always asking there | read and write | each one waits for a yes there | see |
+| Full control | everything, bypass permissions included | read and write | yes | see and control |
+
+Or set each part yourself under Custom.
+
+From the computer you work on, a paired Windows computer gets two buttons under Usage, Computers:
+
+- **Chats** opens that computer's chats in a window of their own. They keep running there, with its files and its sign-ins.
+- **Screen** shows its screen, and with full control you use its mouse and keyboard.
+
+Both need Uniroof on the other computer. The terminal version for a Mac does commands, files, screen pictures and game tests.
+
+Good to know before you pair:
+
+- With full control, the other computer can do anything the signed-in person can. Pair only computers you control. Copied files stay inside one shared folder; commands are not limited to it.
+- A locked screen, Windows' own permission prompts and programs running as administrator cannot be controlled.
+- Chats ask before they use another computer, unless you choose otherwise or the chat has full access.
+- The computer being used shows who is using it, with a Stop button (in a terminal, press Ctrl+C). Stop ends everything other computers started here, commands, chat turns and terminals, and keeps all of them out until you press Allow again. Remove a computer at any time from either side.
+- The connection is encrypted, and each computer recognises the other by its own key.
+
 ## Run it from the code
 
 Needs Node.js, and the OpenAI Codex app installed for the GPT side (the app uses the `codex.exe` it installs). Claude comes with the npm packages.

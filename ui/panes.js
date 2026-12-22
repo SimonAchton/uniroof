@@ -1,15 +1,16 @@
 'use strict';
 // The terminal below the chat, and the side pane with changes, files and the browser. They follow the open chat or project. Loaded after app.js.
 const owner = () => S.cur || S.proj; const P = { side: null, term: false, terms: new Map(), on: new Map(), file: new Map(), wide: 460, high: 250, web: null, seen: new Set() };
-const TABS = { changes: 'Changes', files: 'Files', browser: 'Browser' };
+const TABS = { changes: 'Changes', files: 'Files', browser: 'Browser' }; const tabs = () => S.far ? { changes: TABS.changes, files: TABS.files } : TABS;
 function layout() { // what is open, and how wide
+  if (P.side && (!can('files', 'read') || !tabs()[P.side])) P.side = null; const shell = can('chats', 'full'); if (!shell) P.term = false; $('paneToggle').hidden = !can('files', 'read'); $('termToggle').hidden = !shell;
   const has = !!owner(); const side = has && P.side; document.body.classList.toggle('pane', !!side); const w = Math.max(380, Math.min(P.wide, innerWidth - (document.body.classList.contains('noside') ? 0 : 276) - 380));
   document.body.style.setProperty('--paneWide', w + 'px'); document.body.style.setProperty('--paneW', side ? w + 'px' : '0px'); document.body.style.setProperty('--termH', Math.min(P.high, innerHeight - 260) + 'px');
-  $('paneButtons').hidden = !has; $('paneToggle').ariaPressed = String(!!side); $('termToggle').ariaPressed = String(has && P.term); $('term').hidden = !(has && P.term);
+  $('paneButtons').hidden = !has || !can('files', 'read') && !shell; $('paneToggle').ariaPressed = String(!!side); $('termToggle').ariaPressed = String(has && P.term); $('term').hidden = !(has && P.term);
 }
 function drawPanes() { layout(); drawSide(); drawTerm(); } // after opening another chat or project
 function setSide(tab) { P.side = tab; if (tab) P.last = tab; api.call('setting', 'side', { side: P.side, last: P.last, wide: P.wide, high: P.high }); layout(); drawSide(); }
-const toggleSide = () => setSide(P.side ? null : P.last || 'changes');
+const toggleSide = () => can('files', 'read') && setSide(P.side ? null : tabs()[P.last] ? P.last : 'changes');
 function drag(e, vertical, move) { // resizing by the edge
   e.preventDefault(); const c = document.body.classList; c.add('sizing'); if (vertical) c.add('v'); const m = x => { move(x); layout(); }; e.target.setPointerCapture(e.pointerId); e.target.addEventListener('pointermove', m);
   e.target.addEventListener('lostpointercapture', () => { e.target.removeEventListener('pointermove', m); c.remove('sizing', 'v'); api.call('setting', 'side', { side: P.side, last: P.last, wide: P.wide, high: P.high }); }, { once: true });
@@ -19,7 +20,7 @@ function drag(e, vertical, move) { // resizing by the edge
 function drawSide() {
   const o = owner(); if (!o || P.side !== 'browser') { P.web = null; tellWeb(null); } if (!o || !P.side) return;
   const body = P.side === 'browser' ? webPane(o) : [el('div.tools', { id: 'paneTools' }), el('div', { id: 'paneBody' })];
-  $('pane').replaceChildren(el('div.edge.h', { onpointerdown: e => drag(e, false, x => { P.wide = innerWidth - x.clientX; }) }), el('div.in', {}, el('header.drag', {}, el('div.seg', { role: 'tablist' }, Object.entries(TABS).map(([k, n]) => el('button', { role: 'tab', 'aria-selected': String(k === P.side), onclick: () => k !== P.side && setSide(k) }, n)))), ...body));
+  $('pane').replaceChildren(el('div.edge.h', { onpointerdown: e => drag(e, false, x => { P.wide = innerWidth - x.clientX; }) }), el('div.in', {}, el('header.drag', {}, el('div.seg', { role: 'tablist' }, Object.entries(tabs()).map(([k, n]) => el('button', { role: 'tab', 'aria-selected': String(k === P.side), onclick: () => k !== P.side && setSide(k) }, n)))), ...body));
   if (P.side === 'changes') drawChanges(); if (P.side === 'files') drawFiles(); if (P.side === 'browser') placeWeb();
 }
 function diffView(text) { return el('pre.diff', {}, text.split('\n').map(l => el(`span${l[0] === '+' ? '.add' : l[0] === '-' ? '.del' : l.startsWith('@@') ? '.at' : ''}`, {}, l || ' '))); }
@@ -31,7 +32,7 @@ function hunksView(o, f) {
   const box = el('div.hunks'); const key = h => o + '\n' + f.path + '\n' + h;
   const bar = (label, h, undo, undoText) => { const k = key(h); const err = el('span.err'); return el('div.hunkbar', {}, el('span', {}, label), err, el('span.grow'),
     kept.has(k) ? el('button.btn', { onclick: () => { kept.delete(k); fill(); } }, 'Review again') : el('button.btn', { title: 'Mark as reviewed and fold it away', onclick: () => { kept.add(k); fill(); } }, 'Keep'),
-    kept.has(k) ? null : el('button.btn', { onclick: async e => { e.currentTarget.disabled = true; try { await undo(); drawChanges(); } catch (x) { err.textContent = String(x.message || x).replace(/^Error invoking remote method '\w+': (Error: )?/, ''); e.target.disabled = false; } } }, undoText)); };
+    kept.has(k) || !can('chats', 'full') ? null : el('button.btn', { onclick: async e => { e.currentTarget.disabled = true; try { await undo(); drawChanges(); } catch (x) { err.textContent = String(x.message || x).replace(/^Error invoking remote method '\w+': (Error: )?/, ''); e.target.disabled = false; } } }, undoText)); };
   const fill = () => {
     if (f.state === 'new' || f.state === 'deleted' || f.binary) {
       const undo = () => f.state === 'new' ? new Promise((ok, no) => { let going; dialogBox('Move to the Recycle Bin?', `${f.path} is new. It goes to the Recycle Bin, where you can get it back.`, null, 'Move to Recycle Bin', () => { going = call('undoChange', o, f.path, 'new', null).then(ok, no); }).addEventListener('close', () => setTimeout(() => going || ok(), 0)); }) : call('undoChange', o, f.path, f.state, null);
@@ -45,7 +46,7 @@ function hunksView(o, f) {
 async function drawChanges() {
   const o = owner(); const r = await api.call('changes', o).catch(e => ({ error: e.message, files: [] })); const body = $('paneBody'); const tools = $('paneTools'); if (o !== owner() || P.side !== 'changes' || !body) return; const add = r.files.reduce((n, f) => n + f.add, 0); const del = r.files.reduce((n, f) => n + f.del, 0);
   tools.replaceChildren(...[r.git ? icon('git-branch') : null, el('b', { title: r.branch }, r.git ? r.branch || 'No branch' : 'Changes'), r.files.length ? el('span.change', { style: 'background:none;margin:0 0 0 4px' }, el('em.add', {}, `+${add} `), el('em.del', {}, `−${del}`)) : null, el('span.grow'),
-    r.files.length ? el('button.btn', { onclick: () => ask(REVIEW) }, 'Review') : null, r.files.length ? el('button.btn', { onclick: () => ask('Commit the current changes with a clear message. Do not push.') }, 'Commit') : null, iconBtn('rotate-cw', 'Refresh', drawChanges)].filter(Boolean));
+    r.files.length && can('chats', 'use') ? el('button.btn', { onclick: () => ask(REVIEW) }, 'Review') : null, r.files.length && can('chats', 'use') ? el('button.btn', { onclick: () => ask('Commit the current changes with a clear message. Do not push.') }, 'Commit') : null, iconBtn('rotate-cw', 'Refresh', drawChanges)].filter(Boolean));
   const at = body.scrollTop;
   if (r.git) body.replaceChildren(...(r.files.length ? r.files.map(f => { const k = o + f.path; const d = el('details.change', { open: openDiffs.has(k), ontoggle: () => { if (d.open) { openDiffs.add(k); if (!d.children[1]) d.append(hunksView(o, f)); } else openDiffs.delete(k); } }, el('summary', { title: f.path }, chev(), el('span', {}, '\u200e' + f.path), f.state !== 'changed' ? el('em', {}, f.state) : null, f.binary ? null : el('em.add', {}, `+${f.add}`), f.binary ? null : el('em.del', {}, `−${f.del}`))); return d; }) : [el('p.empty', {}, 'Nothing has changed since the last commit.')]), ...(r.more ? [el('p.empty', {}, `And ${r.more} more new files.`)] : []));
   else { const edits = S.items.filter(isEdit); body.replaceChildren(...(r.error ? [el('p.empty', {}, r.error)] : edits.length ? [el('p.empty', {}, 'This folder has no git history, so these are the edits made in this chat.'), ...edits.map(i => el('details.change', {}, el('summary', {}, chev(), el('span', {}, i.title)), diffView(i.detail)))] : [el('p.empty', {}, 'No changes yet. Edits made by this chat are listed here.')])); }
@@ -64,7 +65,7 @@ async function level(o, rel) {
 }
 async function viewFile(o, rel) {
   const back = () => { P.file.delete(o); drawFiles(); }; const name = rel.split(/[\\/]/).pop(); const r = await api.call('readFile', o, rel).catch(e => ({ error: e.message })); if (o !== owner() || P.side !== 'files') return;
-  $('paneTools').replaceChildren(iconBtn('chevron-left', 'Back to the files', back), el('b', { title: rel }, name), el('span.grow'), ...(/\.html?$/i.test(name) ? [iconBtn('globe', 'Open in the browser pane', async () => { await call('webFile', o, rel); setSide('browser'); })] : []), ...(r.path && input ? [iconBtn('at-sign', 'Add to the message', () => attach([{ path: r.path, name }]))] : []), iconBtn('folder', 'Show in its folder', () => call('showFile', o, rel)), iconBtn('external-link', 'Open in its own app', () => call('openFile', o, rel)));
+  $('paneTools').replaceChildren(iconBtn('chevron-left', 'Back to the files', back), el('b', { title: rel }, name), el('span.grow'), ...(/\.html?$/i.test(name) && !S.far ? [iconBtn('globe', 'Open in the browser pane', async () => { await call('webFile', o, rel); setSide('browser'); })] : []), ...(r.path && input ? [iconBtn('at-sign', 'Add to the message', () => S.far ? replaceTyped(0, `@${rel} `) : attach([{ path: r.path, name }]))] : []), ...(S.far ? [] : [iconBtn('folder', 'Show in its folder', () => call('showFile', o, rel)), iconBtn('external-link', 'Open in its own app', () => call('openFile', o, rel))]));
   const v = el('div.view'); if (r.error) v.append(el('p.empty', {}, r.error)); else if (r.image) v.append(el('img', { src: fileUrl(r.path), alt: name })); else if (r.binary) v.append(el('p.empty', {}, 'This kind of file cannot be shown here. Open it in its own app.'));
   else if (/\.(md|markdown)$/i.test(name)) v.append(markdown(r.text)); else { const pre = el('pre', {}, r.text); const lang = name.split('.').pop(); if (r.text.length < 100000 && hljs.getLanguage(lang)) pre.innerHTML = hljs.highlight(r.text, { language: lang }).value; v.append(pre); } if (r.cut) v.append(el('p.empty', {}, 'Only the first part is shown.')); $('paneBody').replaceChildren(v);
 }
@@ -100,7 +101,7 @@ function screen(id) {
   x.attachCustomKeyEventHandler(e => { if (e.type !== 'keydown' || !e.ctrlKey) return true; const k = e.key.toLowerCase(); if (k === 'c' && x.hasSelection()) { navigator.clipboard.writeText(x.getSelection()); x.clearSelection(); return false; } return !(k === 'v' || k === 'j' || (k === 'b' && e.shiftKey)); });
   api.call('termReplay', id).then(s => { x.write(s); t.held = null; }); return t;
 }
-async function toggleTerm(on = !P.term) { P.term = on; layout(); await drawTerm(); if (!on) input?.focus(); }
+async function toggleTerm(on = !P.term) { if (!can('chats', 'full')) return; P.term = on; layout(); await drawTerm(); if (!on) input?.focus(); }
 let opening = false;
 async function drawTerm(fresh) {
   const o = owner(); if (!o || !P.term) return; let l = await call('terms', o); if (o !== owner()) return;

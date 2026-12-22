@@ -8,7 +8,7 @@ function moveMenu(at, c) {
   menu(at, [{ name: 'Not in a project or group', on: !here, run: () => to({ projectId: null, groupId: null }) }, ...list('Projects', [...S.projects.values()], 'projectId'), { head: 'Groups' }, ...list('Groups', S.groups, 'groupId').slice(1), { name: 'New group…', run: () => newGroup(g => to({ groupId: g.id })) }]);
 }
 function groupMenu(e, g) {
-  e.preventDefault(); menu(e.currentTarget, [{ name: 'Rename', run: () => dialogBox('Rename group', '', g.name, 'Rename', v => v && call('updateGroup', g.id, { name: v })) }, { name: 'New group…', run: () => newGroup() },
+  e.preventDefault(); if (can('chats', 'use')) menu(e.currentTarget, [{ name: 'Rename', run: () => dialogBox('Rename group', '', g.name, 'Rename', v => v && call('updateGroup', g.id, { name: v })) }, { name: 'New group…', run: () => newGroup() },
     { name: 'Remove group', note: 'Its chats stay in the list.', bad: true, run: () => call('removeGroup', g.id) }]);
 }
 function groupRows({ q, row, shown, section, more }) {
@@ -22,11 +22,12 @@ function groupRows({ q, row, shown, section, more }) {
 // A chat can be dragged onto a project, a group, a chat in one of them, or a heading.
 let dragged = null;
 function dropOn(to) {
+  if (!can('chats', 'use')) return {};
   const off = e => e.currentTarget.classList.remove('drop'); const moves = () => { const c = S.chats.get(dragged); return c && Object.entries(to).some(([k, v]) => (c[k] || null) !== v) ? c : null; };
   return { ondragover: e => { if (!moves()) return; e.preventDefault(); e.currentTarget.classList.add('drop'); }, ondragleave: off, ondrop: e => { off(e); const c = moves(); if (c) { e.preventDefault(); call('update', c.id, to); } } };
 }
 function dragRow(c) {
-  const to = S.projects.has(c.projectId) ? { projectId: c.projectId } : inGroup(c) ? { groupId: groupOf(c).id } : { projectId: null, groupId: null }; if (c.parent || c.role === 'manager') return dropOn(to);
+  const to = S.projects.has(c.projectId) ? { projectId: c.projectId } : inGroup(c) ? { groupId: groupOf(c).id } : { projectId: null, groupId: null }; if (c.parent || c.role === 'manager' || !can('chats', 'use')) return dropOn(to);
   return { draggable: true, ondragstart: e => { dragged = c.id; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', c.title); }, ondragend: () => { dragged = null; }, ...dropOn(to) };
 }
 
@@ -34,12 +35,15 @@ function dragRow(c) {
 const base = d => d.split(/[\\/]/).filter(Boolean).pop() || d; const extra = c => [...new Set([...(S.projects.get(c.projectId)?.dirs || []), ...(c.dirs || [])])];
 const folderNote = x => { const n = x.id && S.projects.has(x.id) ? (x.dirs || []).length : extra(x).length; return base(x.cwd) + (n ? ` and ${n} more` : ''); };
 const started = c => !!(c.session || c.forkFrom || c.busy || c.copyOf || (c.id === S.cur && S.items.length));
+// On another computer its folders cannot be browsed from here, so the path is typed.
+const chooseFolder = () => !S.far ? call('pickFolder') : new Promise(ok => { let v = null; dialogBox(`Folder on ${S.far.name}`, 'Type the whole path, as it is on that computer.', '', 'Use this folder', t => { v = t || null; }).addEventListener('close', () => setTimeout(() => ok(v))); });
 function folderMenu(at, x, isProject) {
+  const see = d => S.far ? navigator.clipboard.writeText(d).then(() => toast('Path copied.')) : call('openFolder', d);
   const set = patch => call(isProject ? 'updateProject' : 'update', x.id, patch); const own = x.dirs || []; const shared = isProject ? [] : (S.projects.get(x.projectId)?.dirs || []).filter(d => !own.includes(d)); const fixed = !isProject && started(x);
-  const pick = async () => { const f = await call('pickFolder'); if (f) { await set({ cwd: f }); if (x.id === owner()) drawPanes(); } };
-  menu(at, [{ head: isProject ? 'New chats work in' : 'Works in' }, { name: base(x.cwd), note: x.cwd, run: fixed ? () => call('openFolder', x.cwd) : pick }, own.length || shared.length ? { head: 'May also use' } : null,
-    ...shared.map(d => ({ name: base(d), note: `${d} · from the project`, run: () => call('openFolder', d) })), ...own.map(d => ({ name: base(d), note: d, run: () => menu(at, [{ head: d }, { name: 'Open it', run: () => call('openFolder', d) }, { name: 'Take away access', bad: true, run: () => set({ dirs: own.filter(o => o !== d) }) }]) })),
-    { name: 'Give access to another folder…', note: isProject ? 'For every chat in the project.' : 'It can read and change files there, under the same access mode.', run: async () => { const f = await call('pickFolder'); if (f && f !== x.cwd && !own.includes(f)) await set({ dirs: [...own, f] }); } }, { name: 'Open in Explorer', run: () => call('openFolder', x.cwd) }]);
+  const pick = async () => { const f = await chooseFolder(); if (f) { await set({ cwd: f }); if (x.id === owner()) drawPanes(); } };
+  menu(at, [{ head: isProject ? 'New chats work in' : 'Works in' }, { name: base(x.cwd), note: x.cwd, run: fixed ? () => see(x.cwd) : pick }, own.length || shared.length ? { head: 'May also use' } : null,
+    ...shared.map(d => ({ name: base(d), note: `${d} · from the project`, run: () => see(d) })), ...own.map(d => ({ name: base(d), note: d, run: () => menu(at, [{ head: d }, { name: S.far ? 'Copy the path' : 'Open it', run: () => see(d) }, { name: 'Take away access', bad: true, run: () => set({ dirs: own.filter(o => o !== d) }) }]) })),
+    { name: 'Give access to another folder…', note: isProject ? 'For every chat in the project.' : 'It can read and change files there, under the same access mode.', run: async () => { const f = await chooseFolder(); if (f && f !== x.cwd && !own.includes(f)) await set({ dirs: [...own, f] }); } }, S.far ? null : { name: 'Open in Explorer', run: () => call('openFolder', x.cwd) }]);
 }
 function folderButton(c) {
   const more = extra(c); const title = ['Works in ' + c.cwd, ...more.map(d => 'May also use ' + d)].join('\n');

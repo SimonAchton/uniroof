@@ -11,7 +11,7 @@ function agentEntries(c, list, set) {
   return [...S.agents.filter(a => a.on || c.ai === a.id).flatMap(a => [{ head: a.name },
     { name: `${a.name}, its own choice`, note: a.found ? 'Uses the model set in the agent itself.' : `Not installed. ${a.install}`, on: c.ai === a.id && !c.model, run: () => set({ ai: a.id, model: null, effort: null }) },
     ...list(a.id).map(x => ({ name: x.name, note: x.note, on: c.ai === a.id && c.model === x.id, run: () => set({ ai: a.id, model: x.id, effort: null }) }))]),
-  { name: 'Coding agents…', note: 'Gemini, Copilot, Cursor and others', run: agentsCard }];
+  S.far ? null : { name: 'Coding agents…', note: 'Gemini, Copilot, Cursor and others', run: agentsCard }];
 }
 function agentsCard() {
   const list = el('div.agents'); const toggled = l => { learnAgents(l); draw(); if (chat()) drawBar(); };
