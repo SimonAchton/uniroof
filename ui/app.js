@@ -25,7 +25,9 @@ const stateOf = c => c.waiting ? 'need' : c.busy ? 'work' : c.unread && c.id !==
 const dot = c => { const s = stateOf(c); return el(`i.dot${s ? '.' + s : ''}`, s ? { role: 'img', 'aria-label': STATES[s] } : { 'aria-hidden': 'true' }); };
 const iconBtn = (name, title, onclick, extra) => el('button.ico', { title, 'aria-label': title, onclick, ...extra }, icon(name));
 const chev = () => { const i = icon('chevron-right'); i.classList.add('chev'); return i; };
-const fileUrl = p => S.far ? `uniroof-far://${S.far.key}/?p=${encodeURIComponent(p)}` : 'file:///' + encodeURI(p.replace(/\\/g, '/')).replace(/#/g, '%23').replace(/\?/g, '%3F');
+// Shortcuts use Cmd on a Mac and Ctrl elsewhere. They are written as "Ctrl+N" in the code and shown the way the system writes them.
+const held = e => api.mac ? e.metaKey && !e.ctrlKey : e.ctrlKey; const combo = s => api.mac ? s.replace('Ctrl+Shift+', '⇧⌘').replace('Ctrl+', '⌘') : s; const BIN = api.win ? 'Recycle Bin' : 'Trash';
+const fileUrl = p => S.far ? `uniroof-far://${S.far.key}/?p=${encodeURIComponent(p)}` : 'file:///' + encodeURI((api.win ? p.replace(/\\/g, '/') : p).replace(/^\//, '')).replace(/#/g, '%23').replace(/\?/g, '%3F');
 
 // --- markdown ---------------------------------------------------------------------------------------------------
 marked.use({ gfm: true, breaks: true });
@@ -89,8 +91,9 @@ async function refresh(p) {
   S.accounts[p] = await api.call('accounts', p).catch(() => []); const on = inUse(p); S.status[p] = await api.call('status', p).catch(e => ({ signedIn: false, error: e.message })); S.looks[p][on] = { ...S.looks[p][on], ...S.status[p] }; S.usage[p] = S.looks[p][on].usage || S.accounts[p].find(a => a.active)?.usage; drawUsage(); if (S.status[p].signedIn) api.call('refreshUsage', p).catch(() => {}); api.call('models', p).then(m => { S.models[p] = m; if (chat()) drawBar(); }).catch(() => {});
 }
 // GPT signs in on a web page. Claude signs in inside its own program, where a subscription and an API account are both on offer.
-const signInOpens = p => toast(p === 'claude' ? 'Claude’s own sign-in window is opening.' : `${NAMES[p]}'s sign-in page is opening in your browser.`);
-const HOW = p => p === 'claude' ? 'Claude’s own sign-in window opens. Choose your subscription or an API account there.' : 'Sign in with your own account. It opens in your browser.';
+const ownWindow = p => p === 'claude' && api.win; // elsewhere Claude's program signs in through the browser too
+const signInOpens = p => toast(ownWindow(p) ? 'Claude’s own sign-in window is opening.' : `${NAMES[p]}’s sign-in page opens in your browser.`);
+const HOW = p => ownWindow(p) ? 'Claude’s own sign-in window opens. Choose your subscription or an API account there.' : p === 'claude' ? 'Sign in with your subscription or an API account. It opens in your browser.' : 'Sign in with your own account. It opens in your browser.';
 const GET = 'Claude runs in Anthropic’s own program. Uniroof downloads it from Anthropic’s npm page and checks that it is the published file.';
 async function getClaude() {
   if (S.fetching !== undefined) return; S.fetching = 0; drawUsage(); if (popKind === 'usage') showUsage();
@@ -152,7 +155,7 @@ async function dropCopy(c) {
 async function copyCommands(cwd) {
   const s = await call('copyCommands', cwd); const field = (k, name, hint) => el('label.field', {}, name, el('input', { type: 'text', value: s[k], placeholder: hint, spellcheck: false, 'data-k': k }));
   const setup = field('setup', 'After making a copy', 'npm install'), cleanup = field('cleanup', 'Before removing a copy', 'Nothing'); const v = l => l.querySelector('input').value.trim();
-  const d = sheet(el('dialog.card', {}, el('h3', {}, 'Separate copy commands'), el('p', {}, `For ${s.root}. They run in the copy, in Windows' command prompt. Only you can set them here; a project can never bring its own.`),
+  const d = sheet(el('dialog.card', {}, el('h3', {}, 'Separate copy commands'), el('p', {}, `For ${s.root}. They run in the copy, ${api.win ? 'in Windows’ command prompt' : 'in this computer’s shell'}. Only you can set them here; a project can never bring its own.`),
     el('form', { method: 'dialog', onsubmit: () => call('setCopyCommands', s.root, { setup: v(setup), cleanup: v(cleanup) }) }, setup, cleanup, el('div.go', {}, el('button.btn.main', { type: 'submit' }, 'Save'), el('button.btn', { type: 'button', onclick: () => d.close() }, 'Cancel')))));
 }
 const rename = c => dialogBox('Rename chat', '', c.title, 'Rename', v => v && call('update', c.id, { title: v }));
@@ -366,7 +369,7 @@ async function open(id) {
   if (S.chats.get(id)?.linked && can('chats', 'use') && await api.call('sync', id).catch(() => false) && S.cur === id) { S.items = await call('items', id); drawLog(); toEnd(); } // written to in the other app meanwhile
 }
 function show() { const from = S.shownKey; S.shownKey = S.cur || S.proj; drawList(); drawHead(); drawUsage(); drawLog(); drawDock(); drawPanes(); toEnd(); if (from && from !== S.shownKey) enter($('scroll')); }
-// --- motion: short, eased, never in the way; none when Windows is set to reduce animations ---
+// --- motion: short, eased, never in the way; none when the system is set to reduce animations ---
 const calm = matchMedia('(prefers-reduced-motion: reduce)'); const GLIDE = 'cubic-bezier(.32, .72, 0, 1)';
 function enter(n) { if (!calm.matches) n.animate([{ opacity: 0, translate: '0 8px' }, { opacity: 1, translate: '0 0' }], { duration: 300, easing: GLIDE }); }
 // Rows that move slide to their new place, new rows fade in, and a dot that turns "needs you" or "finished" pops once.
@@ -421,6 +424,7 @@ function farWindow(f) { // this page shows the chats of another computer
   try { for (const [k, d] of JSON.parse(sessionStorage.getItem('drafts') || '[]')) S.drafts.set(k, d); } catch { /* nothing kept */ } sessionStorage.removeItem('drafts');
 }
 addEventListener('DOMContentLoaded', async () => {
+  document.body.classList.toggle('mac', api.mac); for (const b of document.querySelectorAll('[title*="Ctrl+"]')) b.title = combo(b.title);
   api.onEvent(event); $('newChat').onclick = () => create(); $('newProject').onclick = newProject; $('search').oninput = drawList;
   $('tabChats').onclick = () => { S.tab = 'chats'; drawList(); }; $('tabEarlier').onclick = async () => { S.tab = 'earlier'; drawList(); S.earlier = await call('history'); drawList(); };
   $('scroll').addEventListener('scroll', () => { $('toEnd').hidden = atEnd(); }); $('toEnd').onclick = () => $('scroll').scrollTo({ top: $('scroll').scrollHeight, behavior: 'smooth' });
@@ -429,9 +433,9 @@ addEventListener('DOMContentLoaded', async () => {
   addEventListener('focus', () => { if (chat()?.unread) call('update', S.cur, { unread: false }); }); addEventListener('dragover', e => e.preventDefault()); addEventListener('drop', e => e.preventDefault());
   addEventListener('keydown', e => {
     const k = e.key.toLowerCase(); const inTerm = $('term').contains(e.target); const does = run => { e.preventDefault(); run(); };
-    if (e.ctrlKey && k === 'j') return does(() => toggleTerm()); if (e.ctrlKey && e.shiftKey && k === 'b') return does(toggleSide); if (inTerm) return;
+    if (held(e) && k === 'j') return does(() => toggleTerm()); if (held(e) && e.shiftKey && k === 'b') return does(toggleSide); if (inTerm) return;
     if (e.key === 'Escape') { if (!$('menu').hidden) { closeMenu(); e.preventDefault(); } else if (popKind) closePopover(); else if (chat()?.busy && can('chats', 'use') && !document.querySelector('dialog[open]')) call('stop', S.cur); }
-    else if (e.ctrlKey && k === 'b') does(toggleBar); else if (e.ctrlKey && k === 'k') does(() => { document.body.classList.contains('noside') && toggleBar(); $('search').focus(); $('search').select(); }); else if (e.ctrlKey && k === 'n') does(() => can('chats', 'use') && create(S.proj || chat()?.projectId || null));
+    else if (held(e) && k === 'b') does(toggleBar); else if (held(e) && k === 'k') does(() => { document.body.classList.contains('noside') && toggleBar(); $('search').focus(); $('search').select(); }); else if (held(e) && k === 'n') does(() => can('chats', 'use') && create(S.proj || chat()?.projectId || null));
   });
   const i = await api.call('init').catch(e => { S.far ||= { name: 'the other computer', may: {} }; askLost({ text: e.message }); throw e; }); if (i.far) farWindow(i.far); S.settings = i.settings; S.home = i.home; S.groups = i.groups; windowState(i.window); for (const c of i.chats) S.chats.set(c.id, c); for (const p of i.projects) S.projects.set(p.id, p); learnAgents(i.agents || []); drawColors(); startPanes(i.settings); drawAgents(); drawUsage();
   const l = i.settings.last || {}; if (S.chats.has(l.chat)) open(l.chat); else if (S.projects.has(l.project)) openProject(l.project); else show(); refresh('claude'); refresh('gpt');

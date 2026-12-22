@@ -3,6 +3,7 @@
 const fs = require('node:fs'); const path = require('node:path'); const os = require('node:os'); const { spawn } = require('node:child_process');
 const { cleanEnv, attached } = require('./env.cjs'); const { peerTools, instructions, OURS, SENDS, describe: ours } = require('./peer-tools.cjs'); const usage = require('./usage.cjs');
 const { Program } = require('./claude-program.cjs');
+const { WIN, fold } = require('./platform.cjs');
 const IDLE_MS = 15 * 60e3;
 const MODES = { plan: 'plan', ask: 'default', edit: 'acceptEdits', auto: 'auto', full: 'bypassPermissions' };
 const IMAGES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' };
@@ -40,7 +41,7 @@ class Claude {
   env() { this.account.prepare?.(); return { ...cleanEnv(), ...(this.account.dir ? { CLAUDE_CONFIG_DIR: this.account.dir } : {}) }; }
   // Tool servers the user added to Claude Code are kept in main's own state file, which other accounts do not read.
   servers(cwd) {
-    if (!this.account.dir) return {}; const same = p => path.resolve(p).toLowerCase();
+    if (!this.account.dir) return {}; const same = p => fold(path.resolve(p));
     try { const s = JSON.parse(fs.readFileSync(path.join(os.homedir(), '.claude.json'), 'utf8')); return { ...s.mcpServers, ...Object.entries(s.projects || {}).find(([k]) => same(k) === same(cwd))?.[1].mcpServers }; } catch { return {}; }
   }
   async open(chat, want) {
@@ -206,8 +207,14 @@ class Claude {
   }
   // Opens Claude's own program in its own window, unchanged. The person chooses there between a subscription, an API account and the rest, and Uniroof
   // only asks it now and then whether somebody is signed in. It never sees the sign-in itself.
-  async signIn() {
-    this.program.check(); this.login?.kill(); const already = (await this.status()).signedIn; let over = false, cancelled = false;
+  // On macOS and Linux the same program opens the sign-in page in the browser; the person has chosen the kind of account before (main.cjs).
+  async signIn(_, way = 'claudeai') {
+    this.program.check(); this.login?.kill();
+    if (!WIN) {
+      let cancelled = false, mine; const r = await this.exec(['auth', 'login', '--' + way], p => { mine = this.login = { kill: () => { cancelled = true; p.kill(); } }; }).finally(() => { if (this.login === mine) this.login = null; });
+      if (cancelled) throw new Error('Sign-in was cancelled.'); if (r.code !== 0) throw new Error('Sign-in was not completed.'); return;
+    }
+    const already = (await this.status()).signedIn; let over = false, cancelled = false;
     const p = spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/c', 'start "Sign in to Claude" /wait "%UNIROOF_CLAUDE%" /login'], { cwd: this.dir, env: { ...this.env(), UNIROOF_CLAUDE: this.program.exe }, stdio: 'ignore', windowsHide: true, windowsVerbatimArguments: true });
     const shut = () => { if (!over) spawn(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe'), ['/T', '/F', '/PID', String(p.pid)], { stdio: 'ignore', windowsHide: true }).on('error', () => {}); };
     const mine = this.login = { kill: () => { cancelled = true; shut(); } }; const closed = new Promise((ok, bad) => { p.on('close', ok); p.on('error', bad); }).finally(() => { over = true; if (this.login === mine) this.login = null; });

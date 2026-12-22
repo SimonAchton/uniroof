@@ -1,7 +1,7 @@
 'use strict';
 // Owns every chat and project: metadata, transcripts, one turn at a time per chat, choosing the AI for each turn,
 // and delivery of messages between chats.
-const crypto = require('node:crypto'); const { EventEmitter } = require('node:events'); const path = require('node:path');
+const crypto = require('node:crypto'); const { EventEmitter } = require('node:events'); const path = require('node:path'); const { fold } = require('./platform.cjs');
 const uid = () => crypto.randomUUID();
 const far = new (require('node:async_hooks').AsyncLocalStorage)(); // set while another computer sends something: { name, ask: it may not change this computer without asking, over: it was shut out }
 const MAX_DEPTH = 16;       // longest back-and-forth between chats without the user writing anything
@@ -17,7 +17,7 @@ class Hub extends EventEmitter {
   get projects() { return this.store.data.projects; }
   get groups() { return this.store.data.groups ||= []; } // headings the user makes in the chat list
   // Folders a chat may use besides its own: those of its project and those added to the chat.
-  dirs(c) { const p = c.projectId && this.projects.find(x => x.id === c.projectId); const own = path.resolve(c.cwd || '.').toLowerCase(); return [...new Map([...(p?.dirs || []), ...(c.dirs || [])].map(d => [path.resolve(d).toLowerCase(), d])).entries()].filter(([k]) => k !== own).map(([, d]) => d); }
+  dirs(c) { const p = c.projectId && this.projects.find(x => x.id === c.projectId); const own = fold(path.resolve(c.cwd || '.')); return [...new Map([...(p?.dirs || []), ...(c.dirs || [])].map(d => [fold(path.resolve(d)), d])).entries()].filter(([k]) => k !== own).map(([, d]) => d); }
   redir(c) { if (c.provider) this.providers[c.provider].configure?.(c, !this.state(c.id).busy); }
   setGroups() { this.store.save(); this.emit('event', { type: 'groups', list: this.groups }); }
   createGroup(name) { const g = { id: uid().slice(0, 8), name: oneLine(name, 60) || 'New group' }; this.groups.push(g); this.setGroups(); return g; }

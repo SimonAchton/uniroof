@@ -18,7 +18,7 @@ async function find(root, q) { // for "@": file names containing the letters typ
     while (todo.length && out.length < 20000 && Date.now() - t0 < 1500) { const d = todo.shift(); for (const e of await fs.promises.readdir(path.join(root, d), { withFileTypes: true }).catch(() => [])) { if (e.isDirectory()) { if (!SKIP.has(e.name)) todo.push(path.join(d, e.name)); } else if (e.isFile()) out.push(path.join(d, e.name)); } }
     cache.set(root, c = { at: Date.now(), out });
   }
-  const l = q.toLowerCase().replace(/\//g, '\\'); const score = p => { const b = path.basename(p).toLowerCase(); return b.startsWith(l) ? 0 : b.includes(l) ? 1 : p.toLowerCase().includes(l) ? 2 : 9; };
+  const l = q.toLowerCase().replace(/\//g, path.sep); const score = p => { const b = path.basename(p).toLowerCase(); return b.startsWith(l) ? 0 : b.includes(l) ? 1 : p.toLowerCase().includes(l) ? 2 : 9; };
   return c.out.map(p => [score(p), p]).filter(x => x[0] < 9).sort((a, b) => a[0] - b[0] || a[1].length - b[1].length).slice(0, 8).map(x => x[1]);
 }
 const git = (cwd, args, timeout = 15000) => new Promise((ok, bad) => execFile('git', ['-c', 'core.fsmonitor=false', '-c', 'core.quotepath=false', ...args], { cwd, windowsHide: true, timeout, maxBuffer: 30e6, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } }, (e, out) => e ? bad(e) : ok(out)));
@@ -41,7 +41,7 @@ async function changes(cwd) {
   for (const f of fresh.slice(0, 200)) { const r = await read(cwd, f).catch(() => null); const l = r?.text ? r.text.replace(/\n$/, '').split(/\r?\n/) : null; files.push({ path: f, state: 'new', add: l?.length || 0, del: 0, binary: !l, diff: l ? `@@ -0,0 +1,${l.length} @@\n` + l.slice(0, 2000).map(x => '+' + x).join('\n') : '' }); }
   return { git: true, branch, files: files.sort((a, b) => a.path.localeCompare(b.path)), more };
 }
-// Takes one change back, as the changes pane shows it: a whole new file (to the Recycle Bin), a deleted file (brought back), or one piece of a changed file.
+// Takes one change back, as the changes pane shows it: a whole new file (to the Recycle Bin or Trash), a deleted file (brought back), or one piece of a changed file.
 async function undo(cwd, rel, state, hunk, trash) {
   const full = inside(cwd, rel); let root, prefix; try { root = (await git(cwd, ['rev-parse', '--show-toplevel'])).trim(); prefix = (await git(cwd, ['rev-parse', '--show-prefix'])).trim(); } catch { throw new Error('This folder is not a git project.'); }
   const p = (prefix + rel).replace(/\\/g, '/');

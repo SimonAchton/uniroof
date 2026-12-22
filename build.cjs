@@ -1,14 +1,26 @@
 'use strict';
-// Makes the Windows program: node build.cjs -> dist/Uniroof-win32-x64/Uniroof.exe
-// For passing on: node build.cjs share -> dist/share/Uniroof-<version>-windows-x64.zip. It leaves out Anthropic's files,
+// Makes the program for this computer: node build.cjs -> dist/Uniroof-<system>-<processor>/ (Uniroof.exe, Uniroof.app or uniroof).
+// Each system builds its own, because npm installs only the parts that fit the computer it runs on.
+// For passing on, on Windows: node build.cjs share -> dist/share/Uniroof-<version>-windows-x64.zip. It leaves out Anthropic's files,
 // which are not ours to give away; the app fetches them from Anthropic when asked (src/claude-program.cjs).
-const path = require('node:path'); const fs = require('node:fs'); const { execFileSync } = require('node:child_process'); const { createHash } = require('node:crypto');
-const share = process.argv[2] === 'share'; const SDK = '@anthropic-ai/claude-agent-sdk';
+const path = require('node:path'); const fs = require('node:fs'); const { execFileSync } = require('node:child_process'); const { createHash } = require('node:crypto'); const { platform, arch } = process; const MAC = platform === 'darwin', WIN = platform === 'win32';
+const share = process.argv[2] === 'share'; const SDK = '@anthropic-ai/claude-agent-sdk'; if (share && !WIN) { console.error('A copy to pass on is made on Windows only. On a Mac that needs a Developer ID certificate and Apple’s check.'); process.exit(1); }
+const claude = path.join(__dirname, 'node_modules', '@anthropic-ai', `claude-agent-sdk-${platform}-${arch}`); if (!fs.existsSync(claude)) { console.error(`The Claude program for ${platform} ${arch} is missing. Run npm install on this computer first.`); process.exit(1); }
+require('./src/panes/terminal.cjs').ready();
+const skip = [/^\/(dist|test|docs|schema|build\.cjs|tools-icons\.cjs)($|\/)/, /^\/\.git/, /\.pdb$/, /\.map$/, /^\/node_modules\/lucide-static\/(?!icons)/, /^\/node_modules\/node-pty\/(third_party|deps|src)/,
+  // Terminal: ready-made parts for Windows and macOS, compiled by npm on Linux.
+  WIN || MAC ? /^\/node_modules\/node-pty\/build/ : /^\/node_modules\/node-pty\/(prebuilds|build\/(?!Release($|\/(pty\.node)?$)))/, ...(WIN || MAC ? [new RegExp(`^/node_modules/node-pty/prebuilds/(?!${platform}-${arch})`)] : []),
+  ...(WIN ? [] : [/^\/node_modules\/(koffi|@koromix)($|\/)/]), ...(share ? [/^\/node_modules\/@anthropic-ai\/claude-agent-sdk/, /^\/node_modules\/lucide-static/] : [])]; // koffi only talks to Windows
+// What macOS shows when a chat first needs one of these.
+const why = 'A chat needs this to work with files you asked it to use.';
+const mac = { icon: path.join(__dirname, 'ui', 'icon.icns'), appBundleId: 'io.github.simonachton.uniroof', appCategoryType: 'public.app-category.developer-tools', darwinDarkModeSupport: true,
+  extendInfo: { NSDocumentsFolderUsageDescription: why, NSDesktopFolderUsageDescription: why, NSDownloadsFolderUsageDescription: why, NSRemovableVolumesUsageDescription: why, NSNetworkVolumesUsageDescription: why, NSAppleEventsUsageDescription: 'A chat wants to control another app for you.', NSLocalNetworkUsageDescription: 'Uniroof finds and uses your other computers on this network.' },
+  // Signed for this computer only, unless UNIROOF_SIGN names a Developer ID certificate. The Claude program keeps its maker's signature.
+  osxSign: { identity: process.env.UNIROOF_SIGN || '-', identityValidation: !!process.env.UNIROOF_SIGN, ignore: f => f.includes('claude-agent-sdk-'), optionsForFile: () => ({ hardenedRuntime: !!process.env.UNIROOF_SIGN }) } };
 (async () => {
   const { packager } = await import('@electron/packager'); const t = Date.now(); const to = path.join(__dirname, 'dist', ...(share ? ['share'] : []));
-  const [out] = await packager({ dir: __dirname, out: to, name: 'Uniroof', platform: 'win32', arch: 'x64', icon: path.join(__dirname, 'ui', 'icon.ico'), overwrite: true, prune: true, asar: false, quiet: true,
-    ignore: [/^\/(dist|test|docs|schema|build\.cjs|tools-icons\.cjs)($|\/)/, /^\/node_modules\/node-pty\/(prebuilds\/(darwin|win32-arm64)|third_party|deps|src|build)/, /\.pdb$/, /\.map$/, /^\/node_modules\/lucide-static\/(?!icons)/, ...(share ? [/^\/node_modules\/@anthropic-ai\/claude-agent-sdk/, /^\/node_modules\/lucide-static/] : [])],
-    win32metadata: { CompanyName: 'Uniroof', FileDescription: 'Uniroof', ProductName: 'Uniroof' } });
+  const [out] = await packager({ dir: __dirname, out: to, name: 'Uniroof', platform, arch, overwrite: true, prune: true, asar: false, quiet: true, ignore: skip,
+    ...(MAC ? mac : WIN ? { icon: path.join(__dirname, 'ui', 'icon.ico'), win32metadata: { CompanyName: 'Uniroof', FileDescription: 'Uniroof', ProductName: 'Uniroof' } } : { executableName: 'uniroof' }) });
   if (share) {
     const lock = require('./package-lock.json').packages; const parts = [SDK, SDK + '-win32-x64'].map(name => { const p = lock['node_modules/' + name]; if (!/^https:\/\/registry\.npmjs\.org\/@anthropic-ai\//.test(p.resolved) || !/^sha512-/.test(p.integrity)) throw new Error('No official address for ' + name); return { name, version: p.version, url: p.resolved, integrity: p.integrity }; });
     fs.writeFileSync(path.join(out, 'resources', 'app', 'claude-program.json'), JSON.stringify({ version: parts[1].version, parts }, null, 2));

@@ -1,7 +1,7 @@
 'use strict';
 // The window itself: see-through round corners, its buttons, and what Windows does with it (snapping, sizing by the edge). Pictures are of the real screen.
 const path=require('node:path');
-require('./window.cjs')('shape',async t=>{ const {w,js,until,shot,check,log,wait,nativeTheme}=t; const {screen}=require('electron'); const {handle,load}=require('../src/shape.cjs'); check('Windows can be asked',!!load());
+require('./window.cjs')('shape',async t=>{ const {w,js,until,shot,check,log,wait,nativeTheme}=t; const {screen}=require('electron'); if(process.platform!=='win32') return plain(t); const {handle,load}=require('../src/shape.cjs'); check('Windows can be asked',!!load());
   const koffi=require('koffi'); const u=koffi.load('user32.dll'); const send=u.func('intptr_t __stdcall SendMessageW(intptr_t h, uint m, intptr_t a, intptr_t b)'); const h=handle(w); const area=screen.getPrimaryDisplay().workArea; w.setBounds({x:area.x+200,y:area.y+100,width:1300,height:820}); await wait(400); const s=screen.getPrimaryDisplay().scaleFactor;
   const hit=(x,y)=>{const b=w.getBounds(); const X=Math.round((b.x+x)*s),Y=Math.round((b.y+y)*s); return Number(send(h,0x84,0,(Y<<16)|(X&0xffff)))}; const {width:W,height:H}=w.getBounds();
   log('   edges left/right/top/bottom:',hit(1,400),hit(W-2,400),hit(600,1),hit(600,H-2),'middle',hit(600,400)); check('edges resize the window',hit(1,400)===10&&hit(W-2,400)===11&&hit(600,H-2)===15&&hit(600,1)===12);
@@ -16,3 +16,12 @@ require('./window.cjs')('shape',async t=>{ const {w,js,until,shot,check,log,wait
   }
   await js("document.querySelector('#winBtns [aria-label=Minimize]').click()"); await wait(700); check('minimises',w.isMinimized()); w.restore(); await wait(600); check('comes back',!w.isMinimized()&&w.getBounds().width===1300&&hit(1,400)===10); a=await alpha(); check('still round',a.corners.every(x=>x===0));
 });
+// macOS and Linux: an ordinary window that the page fills. On a Mac the system's buttons must not cover anything, with or without the sidebar.
+async function plain({w,js,until,shot,check,log,wait,nativeTheme}){ const mac=process.platform==='darwin'; w.setBounds({x:120,y:80,width:1300,height:820}); await wait(400);
+  await js("const c=await call('create',{}); S.chats.set(c.id,c); await open(c.id); setSide('files')"); await wait(700); check('the page fills the window',await js("return document.body.classList.contains('flush')&&getComputedStyle(document.body).borderTopRightRadius==='0px'")); check('page buttons only where the system has none',await js("return getComputedStyle(document.querySelector('#winBtns')).display")===(mac?'none':'flex'));
+  const covered=()=>js("return [...document.querySelectorAll('button,h1,input')].filter(b=>{const r=b.getBoundingClientRect(); return r.width&&getComputedStyle(b).visibility!=='hidden'&&r.left<84&&r.top<42&&r.right>0&&r.bottom>0}).map(b=>b.title||b.ariaLabel||b.textContent)");
+  nativeTheme.themeSource='light'; await shot('w1-window'); if(mac){ const c=await covered(); check('nothing under the buttons',!c.length); if(c.length) log('  ',c.join(', ')); check('shortcuts shown the Mac way',await js("return $('newChat').title==='New chat (⌘N)'&&$('paneToggle').title.endsWith('(⇧⌘B)')")); }
+  await js("toggleBar()"); await wait(700); nativeTheme.themeSource='dark'; await shot('w2-no-sidebar'); if(mac){ const c=await covered(); check('nothing under the buttons without the sidebar',!c.length); if(c.length) log('  ',c.join(', ')); }
+  const key=(keyCode,modifiers)=>{for(const type of ['keyDown','keyUp']) w.webContents.sendInputEvent({type,keyCode,modifiers})}; key('b',[mac?'meta':'control']); check('sidebar shortcut',await until("!document.body.classList.contains('noside')",3000)); if(mac){ key('b',['control']); await wait(400); check('Ctrl is left alone',await js("return !document.body.classList.contains('noside')")); }
+  w.maximize(); check('fills the screen',await until("document.body.classList.contains('flush')",3000)); const b=w.getBounds(),area=screenArea(); check('exactly the free screen',Math.abs(b.width-area.width)<2&&Math.abs(b.height-area.height)<2); w.unmaximize(); await wait(500); w.minimize(); await wait(900); check('minimises',w.isMinimized()); w.restore(); await wait(900); check('comes back',!w.isMinimized()); }
+const screenArea=()=>require('electron').screen.getPrimaryDisplay().workArea;

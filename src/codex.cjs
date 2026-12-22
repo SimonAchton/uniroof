@@ -1,7 +1,7 @@
 'use strict';
-// GPT chats: talks to OpenAI's own Codex program ("codex app-server") that the ChatGPT/Codex desktop app installed, with its sign-in.
+// GPT chats: talks to OpenAI's own Codex program ("codex app-server") with its sign-in: the one the ChatGPT/Codex desktop app installed, or the Codex command line program.
 const fs = require('node:fs'); const path = require('node:path'); const os = require('node:os'); const readline = require('node:readline'); const { spawn } = require('node:child_process');
-const { cleanEnv, attached } = require('./env.cjs'); const { instructions, SENDS, describe: ours } = require('./peer-tools.cjs'); const usage = require('./usage.cjs');
+const { cleanEnv, attached } = require('./env.cjs'); const { instructions, SENDS, describe: ours } = require('./peer-tools.cjs'); const usage = require('./usage.cjs'); const { WIN, MAC } = require('./platform.cjs'); const { locate } = require('./agents.cjs');
 const IMAGE = /\.(png|jpe?g|gif|webp)$/i;
 const cap = (s, n = 20000) => s && s.length > n ? s.slice(0, n) + '\n… (shortened)' : s || '';
 const coded = (msg, code) => Object.assign(new Error(msg), { code });
@@ -17,6 +17,8 @@ const reviewer = mode => mode === 'auto' ? 'auto_review' : 'user'; // auto: a se
 const approval = mode => mode === 'full' ? 'never' : 'on-request';
 
 function findCodex() {
+  if (MAC) for (const top of ['/Applications', path.join(os.homedir(), 'Applications')]) for (const app of ['ChatGPT', 'Codex']) for (const p of ['codex-cli/bin/codex', 'codex']) { const f = path.join(top, app + '.app', 'Contents', 'Resources', p); if (fs.existsSync(f)) return f; }
+  if (!WIN) return locate('codex');
   const root = path.join(process.env.LOCALAPPDATA || '', 'OpenAI', 'Codex', 'bin'); let best = null; let dirs = [];
   try { dirs = fs.readdirSync(root); } catch { return null; }
   for (const d of dirs) { const f = path.join(root, d, 'codex.exe'); try { const t = fs.statSync(f).mtimeMs; if (!best || t > best.t) best = { f, t }; } catch { /* not a version folder */ } }
@@ -64,7 +66,7 @@ class Codex {
   async boot() {
     await this.ending; // the one before may still hold its chats
     const exe = findCodex();
-    if (!exe) throw coded('The ChatGPT/Codex desktop app was not found on this computer. Install it once and sign in, then try again.', 'missing-gpt');
+    if (!exe) throw coded(WIN || MAC ? 'The ChatGPT/Codex desktop app was not found on this computer. Install it once and sign in, then try again.' : 'Codex was not found on this computer. Install it with npm install -g @openai/codex, then start Uniroof again.', 'missing-gpt');
     this.account.prepare?.(); const own = this.account.dir ? { CODEX_HOME: this.account.dir, CODEX_SQLITE_HOME: path.join(os.homedir(), '.codex') } : {}; // the list of chats is shared with main
     const p = this.proc = spawn(exe, [...OWN_TOOLS, 'app-server'], { env: { ...cleanEnv(), ...own }, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
     p.stderr.on('data', d => { this.stderr = ((this.stderr || '') + d).slice(-2000); }); p.stdin.on('error', () => {});

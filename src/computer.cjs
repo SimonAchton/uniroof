@@ -163,7 +163,7 @@ const HANDS = `ObjC.import('CoreGraphics'); ObjC.import('Foundation'); ObjC.impo
 let ok = true; try { ObjC.bindFunction('AXIsProcessTrusted', ['bool', []]); ok = $.AXIsProcessTrusted(); } catch (e) {} if (!ok) { $.puts('untrusted'); $.fflush(null); }
 const b = $.CGDisplayBounds($.CGMainDisplayID()); const input = $.NSFileHandle.fileHandleWithStandardInput; let rest = '', down = {}, at = $.CGPointMake(0, 0), flags = 0; const post = e => $.CGEventPost(0, e);
 const one = m => {
-  if (m.x !== undefined) at = $.CGPointMake(b.origin.x + m.x * b.size.width, b.origin.y + m.y * b.size.height);
+  if (m.at) at = $.CGPointMake(m.at[0], m.at[1]); else if (m.x !== undefined) at = $.CGPointMake(b.origin.x + m.x * b.size.width, b.origin.y + m.y * b.size.height);
   if (m.m === 'move') { const h = down[0] ? 0 : down[2] ? 2 : down[1] ? 1 : -1; post($.CGEventCreateMouseEvent(null, h === 0 ? 6 : h === 2 ? 7 : h === 1 ? 27 : 5, at, h === 2 ? 1 : h === 1 ? 2 : 0)); }
   else if (m.m === 'down' || m.m === 'up') { const d = m.m === 'down'; down[m.b] = d; const e = $.CGEventCreateMouseEvent(null, m.b === 0 ? (d ? 1 : 2) : m.b === 2 ? (d ? 3 : 4) : (d ? 25 : 26), at, m.b === 2 ? 1 : m.b === 1 ? 2 : 0); $.CGEventSetIntegerValueField(e, 1, m.n || 1); if (flags) $.CGEventSetFlags(e, flags); post(e); }
   else if (m.m === 'wheel') post($.CGEventCreateScrollWheelEvent2(null, 0, 2, Math.round(-m.dy), Math.round(-m.dx), 0));
@@ -171,12 +171,14 @@ const one = m => {
 };
 for (;;) { const d = input.availableData; if (Number(d.length) === 0) break; rest += ObjC.unwrap($.NSString.alloc.initWithDataEncoding(d, 4)); const l = rest.split('\\n'); rest = l.pop(); for (const s of l) try { one(JSON.parse(s)); } catch (e) {} }`;
 class MacHands {
-  constructor(note) { this.held = new Map(); this.buttons = new Set(); const p = this.p = spawn('/usr/bin/osascript', ['-l', 'JavaScript', '-e', HANDS], { stdio: ['pipe', 'pipe', 'ignore'] }); p.on('error', () => {}); p.stdin.on('error', () => {}); p.stdout.on('data', d => { if (/untrusted/.test(d)) note('This Mac does not let others use its mouse and keys yet. On the Mac: System Settings, Privacy & Security, Accessibility, turn on the app that runs this (usually Terminal), then connect again.'); }); }
+  constructor(note, area) { this.area = area; this.held = new Map(); this.buttons = new Set(); const p = this.p = spawn('/usr/bin/osascript', ['-l', 'JavaScript', '-e', HANDS], { stdio: ['pipe', 'pipe', 'ignore'] }); p.on('error', () => {}); p.stdin.on('error', () => {}); p.stdout.on('data', d => { if (/untrusted/.test(d)) note('This Mac does not let others use its mouse and keys yet. On the Mac: System Settings, Privacy & Security, Accessibility, turn on ' + (process.versions.electron ? 'Uniroof' : 'the app that runs this (usually Terminal)') + ', then connect again.'); }); }
   tell(m) { this.p.stdin.write(JSON.stringify(m) + '\n'); }
   get flags() { const h = k => this.held.has(k + 'Left') || this.held.has(k + 'Right'); return (h('Shift') ? 0x20000 : 0) | (h('Control') ? 0x40000 : 0) | (h('Alt') ? 0x80000 : 0) | (h('Meta') ? 0x100000 : 0); }
+  // area: the shown screen in points, when it is not simply the first one
+  spot(x, y) { const c = v => Math.min(1, Math.max(0, v)); const a = this.area?.(); return a ? { at: [a.x + c(x) * (a.width - 1), a.y + c(y) * (a.height - 1)] } : { x: c(x), y: c(y) }; }
   do(m) {
     if (m.release) { for (const c of [...this.held.keys()]) this.do({ k: 'up', code: c }); for (const b of [...this.buttons]) this.do({ m: 'up', b }); return; } const num = v => Number.isFinite(v) ? v : 0;
-    if (['move', 'down', 'up', 'wheel'].includes(m.m)) { if (m.m === 'down') this.buttons.add(m.b); if (m.m === 'up') this.buttons.delete(m.b); this.tell({ m: m.m, b: [0, 1, 2].includes(m.b) ? m.b : 0, n: num(m.n), dx: num(m.dx), dy: num(m.dy), ...(m.x === undefined ? {} : { x: Math.min(1, Math.max(0, num(m.x))), y: Math.min(1, Math.max(0, num(m.y))) }) }); }
+    if (['move', 'down', 'up', 'wheel'].includes(m.m)) { if (m.m === 'down') this.buttons.add(m.b); if (m.m === 'up') this.buttons.delete(m.b); this.tell({ m: m.m, b: [0, 1, 2].includes(m.b) ? m.b : 0, n: num(m.n), dx: num(m.dx), dy: num(m.dy), ...(m.x === undefined ? {} : this.spot(num(m.x), num(m.y))) }); }
     else if (m.k && Object.hasOwn(MACKEYS, m.code)) { if (m.k === 'down') this.held.set(m.code, 1); else this.held.delete(m.code); this.tell({ k: m.k === 'down' ? 'down' : 'up', key: MACKEYS[m.code], flags: this.flags }); }
   }
   stop() { this.do({ release: true }); this.p.stdin.end(); setTimeout(() => this.p.kill(), 1000).unref(); }
@@ -297,7 +299,7 @@ function find(ms = 1500) { // computers that answer on the home network
     setTimeout(() => { s.close(); done([...got.values()]); }, ms);
   });
 }
-module.exports = { LEVELS, RANGE, MACKEYS, HANDS, level, reach, Pipe, macFree, macGpu, Host, Remote, Worker, identity, find, addresses, PORT };
+module.exports = { LEVELS, RANGE, MACKEYS, HANDS, MacHands, level, reach, Pipe, macFree, macGpu, Host, Remote, Worker, identity, find, addresses, PORT };
 
 // --- alone, on a computer without Uniroof --------------------------------------------------------------------------
 if (require.main === module) (async () => {

@@ -2,7 +2,7 @@
 // Several accounts per AI: the real Claude and Codex programs, two account folders each, a throwaway home and a stand-in server on this computer.
 // Uses no subscription and no sign-in. Run: node test/accounts.cjs
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),http=require('node:http');
-const dir=fs.mkdtempSync(path.join(fs.mkdirSync(path.join(__dirname,'..','dist'),{recursive:true})||path.join(__dirname,'..','dist'),'test-')); const home=path.join(dir,'home'); fs.mkdirSync(home); process.env.USERPROFILE=home;
+const dir=fs.mkdtempSync(path.join(fs.mkdirSync(path.join(__dirname,'..','dist'),{recursive:true})||path.join(__dirname,'..','dist'),'test-')); const home=path.join(dir,'home'); fs.mkdirSync(home); process.env.USERPROFILE=process.env.HOME=home; if(os.homedir()!==home) throw new Error('the real home folder would be used');
 const env=require('../src/env.cjs'); const clean=env.cleanEnv; let port; const seen=[]; env.cleanEnv=()=>({...clean(),ANTHROPIC_BASE_URL:`http://127.0.0.1:${port}`,CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:'1'});
 const {Hub}=require('../src/hub.cjs'),{Store}=require('../src/store.cjs'),{Router}=require('../src/router.cjs'),{Claude}=require('../src/claude.cjs'),{Codex}=require('../src/codex.cjs'),{PeerHttp}=require('../src/mcp-http.cjs'),{Accounts}=require('../src/accounts.cjs');
 let bad=0; const ok=(n,v,x='')=>{if(!v)bad++;console.log(v?'ok  ':'FAIL',n,v?'':x)}; const wait=ms=>new Promise(r=>setTimeout(r,ms));

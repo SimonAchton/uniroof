@@ -1,5 +1,5 @@
 'use strict';
-// Draws the app icon and writes ui/icon.ico (run with electron). Three overlapping pills, orange, purple and blue, whose left ends follow the tile corners, half behind frosted glass that blends them.
+// Draws the app icon and writes ui/icon.ico (Windows), ui/icon.icns (macOS) and ui/icon.png (Linux). Run with electron. Three overlapping pills, orange, purple and blue, whose left ends follow the tile corners, half behind frosted glass that blends them.
 const {app,BrowserWindow}=require('electron'); const fs=require('node:fs'); const path=require('node:path'); const ROOT=path.join(__dirname,'..');
 const O='#ff7a1a', P='#a259ff', B='#2f7bff';
 const tile={dark:['#262830','#0c0d11'],light:['#ffffff','#e4e5ea']};
@@ -48,8 +48,12 @@ const glassSvg=(n,{t,s,g})=>{ const light=t==='light'; const k=n<=32; const id='
   ${light?`<rect x="8.5" y="8.5" width="239" height="239" rx="55.5" fill="none" stroke="#000" stroke-opacity=".08"/>`:''}</svg>`; };
 const svg=n=>glassSvg(n,{t:'dark',s:'p1',g:'g4'}); // the chosen design
 app.disableHardwareAcceleration(); app.setPath('userData',path.join(ROOT,'dist','icon-tmp'));
+const macSvg=n=>svg(n).replace('viewBox="0 0 256 256"','viewBox="-21.1 -21.1 298.2 298.2"'); // macOS icons keep a margin: the tile is 824 of 1024
 app.whenReady().then(async()=>{ const sizes=[16,24,32,48,64,128,256]; const w=new BrowserWindow({width:300,height:300,show:false,frame:false,transparent:true,webPreferences:{offscreen:true}}); const png=[];
   await w.loadURL('data:text/html,<canvas id=c></canvas>');
-  for(const n of sizes){ const u=await w.webContents.executeJavaScript(`new Promise((ok,no)=>{const i=new Image();i.onload=()=>{const c=document.createElement('canvas');c.width=c.height=${n};c.getContext('2d').drawImage(i,0,0,${n},${n});ok(c.toDataURL('image/png'))};i.onerror=()=>no('image');i.src='data:image/svg+xml,'+encodeURIComponent(${JSON.stringify(svg(n))})})`); png.push(Buffer.from(u.split(',')[1],'base64')); }
+  const draw=async(n,s)=>{ const u=await w.webContents.executeJavaScript(`new Promise((ok,no)=>{const i=new Image();i.onload=()=>{const c=document.createElement('canvas');c.width=c.height=${n};c.getContext('2d').drawImage(i,0,0,${n},${n});ok(c.toDataURL('image/png'))};i.onerror=()=>no('image');i.src='data:image/svg+xml,'+encodeURIComponent(${JSON.stringify(s)})})`); return Buffer.from(u.split(',')[1],'base64'); }; for(const n of sizes) png.push(await draw(n,svg(n)));
+  fs.writeFileSync(path.join(ROOT,'ui','icon.png'),await draw(512,svg(512)));
+  const parts=[]; for(const [type,n] of [['icp4',16],['icp5',32],['ic07',128],['ic08',256],['ic09',512],['ic10',1024],['ic11',32],['ic12',64],['ic13',256],['ic14',512]]){ const b=await draw(n,macSvg(n)); const h=Buffer.alloc(8); h.write(type,'latin1'); h.writeUInt32BE(b.length+8,4); parts.push(h,b); }
+  const body=Buffer.concat(parts); const top=Buffer.alloc(8); top.write('icns','latin1'); top.writeUInt32BE(body.length+8,4); fs.writeFileSync(path.join(ROOT,'ui','icon.icns'),Buffer.concat([top,body]));
   const head=Buffer.alloc(6+16*png.length); head.writeUInt16LE(1,2); head.writeUInt16LE(png.length,4); let at=head.length; png.forEach((b,i)=>{const o=6+16*i; head[o]=head[o+1]=sizes[i]%256; head.writeUInt16LE(1,o+4); head.writeUInt16LE(32,o+6); head.writeUInt32LE(b.length,o+8); head.writeUInt32LE(at,o+12); at+=b.length;});
   fs.writeFileSync(path.join(ROOT,'ui','icon.ico'),Buffer.concat([head,...png])); if(process.argv[2]&&!process.argv.at(-1).endsWith('.cjs')) { fs.writeFileSync(path.join(process.argv.at(-1),'icon256.png'),png[6]); fs.writeFileSync(path.join(process.argv.at(-1),'icon32.png'),png[2]); } console.log('ok',at,'bytes'); app.exit(0); });

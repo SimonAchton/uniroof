@@ -52,7 +52,8 @@ async function askElsewhere(sel) {
 async function branchWith(sel, end) { const h = S.preview; const c = h ? await call('branchEarlier', h, S.items.indexOf(end), end.text) : await call('branch', S.cur, end.id); if (h) S.earlier = null; await startWith(c, sel, ''); }
 
 addEventListener('pointerup', e => { if (!$('pick').contains(e.target) && !e.target.closest?.('#menu, dialog')) setTimeout(offer); });
-addEventListener('keyup', e => { if ((e.shiftKey || e.ctrlKey) && /^(Arrow|Home|End|Page|a$)/i.test(e.key) && !$('pick').contains(e.target)) offer(); });
+// A Mac does not report letting go of a letter while Cmd is down, so there letting go of Cmd itself counts.
+addEventListener('keyup', e => { if (((e.shiftKey || e.ctrlKey) && /^(Arrow|Home|End|Page|a$)/i.test(e.key) || api.mac && e.key === 'Meta' && !getSelection().isCollapsed) && !$('pick').contains(e.target)) offer(); });
 addEventListener('pointerdown', e => { if (!$('pick').contains(e.target)) hidePick(); }, true);
 document.addEventListener('selectionchange', () => { if (!marked1 && getSelection().isCollapsed) hidePick(); });
 addEventListener('scroll', e => { if (['scroll', 'paneBody'].includes(e.target.id)) hidePick(); }, true); addEventListener('resize', hidePick);

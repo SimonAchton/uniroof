@@ -1,6 +1,6 @@
 # Uniroof
 
-A Windows desktop app that puts Claude, GPT and other coding agents in one window.
+A desktop app for Windows, macOS and Linux that puts Claude, GPT and other coding agents in one window.
 
 - All your chats in one list, whichever AI they use. Chats can message each other.
 - Each message goes to the model that fits it best, or costs least: quick questions to small models, hard work to the strongest ones. See [docs/MODEL_ROUTING.md](docs/MODEL_ROUTING.md).
@@ -34,8 +34,8 @@ Chats can run commands, copy files, take screen pictures and test a game on seve
 
 On the other computer:
 
-- **Windows with Uniroof:** open Usage, Computers, and turn on "Let other computers use this one".
-- **A Mac, or anything with Node.js:** run this in a terminal and leave it open:
+- **With Uniroof:** open Usage, Computers, and turn on "Let other computers use this one".
+- **Without Uniroof, on anything with Node.js:** run this in a terminal and leave it open:
 
   ```
   curl -fsSL https://raw.githubusercontent.com/SimonAchton/uniroof/master/src/computer.cjs -o uniroof-computer.cjs
@@ -57,12 +57,14 @@ On the computer that is used, you choose for each paired computer what it may do
 
 Or set each part yourself under Custom.
 
-From the computer you work on, a paired Windows computer gets two buttons under Usage, Computers:
+From the computer you work on, a paired computer that runs Uniroof gets two buttons under Usage, Computers:
 
 - **Chats** opens that computer's chats in a window of their own. They keep running there, with its files and its sign-ins.
 - **Screen** shows its screen, and with full control you use its mouse and keyboard.
 
-Both need Uniroof on the other computer. The terminal version for a Mac does commands, files, screen pictures and game tests.
+The terminal version has no Chats, and its Screen is slower: single pictures, one after another.
+
+A Mac asks its owner before it shows its screen or lets another computer use the mouse and keys. Switch Uniroof on there under System Settings, Privacy & Security, in Screen & System Audio Recording and in Accessibility. After you build a new copy, macOS may ask again. On Linux, others can see the screen but not use it.
 
 Good to know before you pair:
 
@@ -74,7 +76,12 @@ Good to know before you pair:
 
 ## Run it from the code
 
-Needs Node.js, and the OpenAI Codex app installed for the GPT side (the app uses the `codex.exe` it installs). Claude comes with the npm packages.
+Needs Node.js. Claude comes with the npm packages. For the GPT side, install OpenAI's own program once and sign in:
+
+- Windows and macOS: the ChatGPT/Codex desktop app. On a Mac without it, a `codex` on your PATH is used.
+- Linux: `npm install -g @openai/codex`
+
+On Linux, npm compiles the terminal part, which needs Python, `make` and a C++ compiler (`build-essential` on Debian and Ubuntu).
 
 ```
 npm install
@@ -83,7 +90,18 @@ npm start
 
 For another coding agent, install its own program and sign in to it once; the app finds it on your PATH. Gemini CLI now serves paid API keys and Code Assist only; with a Google account use Antigravity CLI (`agy`).
 
-Package it for Windows with `node build.cjs`. The app goes to `dist/Uniroof-win32-x64/`. That copy contains Anthropic's program and is for your own use; `node build.cjs share` makes the zip that may be passed on.
+`node build.cjs` makes the program for the computer it runs on. Each system builds its own. That copy contains Anthropic's program and is for your own use; on Windows, `node build.cjs share` makes the zip that may be passed on.
+
+| System | Result |
+|---|---|
+| Windows | `dist/Uniroof-win32-x64/Uniroof.exe` |
+| macOS, Apple silicon | `dist/Uniroof-darwin-arm64/Uniroof.app` |
+| macOS, Intel | `dist/Uniroof-darwin-x64/Uniroof.app` |
+| Linux | `dist/Uniroof-linux-x64/uniroof` |
+
+A Mac app built this way is signed for your own computer only. To give it to others, set `UNIROOF_SIGN` to the name of your Developer ID certificate, and have Apple notarise the result.
+
+The Linux version has not been tried on a real Linux computer yet.
 
 ## Tests
 

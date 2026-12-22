@@ -5,8 +5,8 @@ const UI = path.join(__dirname, '..', 'ui'); const PRELOAD = path.join(__dirname
 protocol.registerSchemesAsPrivileged([{ scheme: 'uniroof-far', privileges: { standard: true, secure: true } }]); // pictures of chats there
 
 class Far {
-  constructor({ computers, handle, dress, local, theme }) { // handle: which calls a window may make; dress: the looks and locks every window of the app has; local: what a chats window does on this side
-    Object.assign(this, { computers, handle, dress, local, theme }); this.open = new Map(); // `${kind} ${id}` -> { w, pipe }
+  constructor({ computers, handle, dress, looks, icon, local, theme }) { // handle: which calls a window may make; dress: the locks every window of the app has; looks: its frame on this system; local: what a chats window does on this side
+    Object.assign(this, { computers, handle, dress, looks, icon, local, theme }); this.open = new Map(); // `${kind} ${id}` -> { w, pipe }
     protocol.handle('uniroof-far', async q => {
       try { const u = new URL(q.url); const c = computers.s.list.find(c => c.id.startsWith(u.hostname)); if (u.hostname.length < 16 || !c) return new Response(null, { status: 404 }); const r = await computers.link(c).request('GET', '/media?path=' + encodeURIComponent(u.searchParams.get('p')), undefined, { ms: 30000 }); const l = []; for await (const b of r) l.push(b); return new Response(Buffer.concat(l), { headers: { 'x-content-type-options': 'nosniff', 'content-type': { png: 'image/png', gif: 'image/gif', webp: 'image/webp' }[u.searchParams.get('p').split('.').pop().toLowerCase()] || 'image/jpeg' } }); } catch { return new Response(null, { status: 502 }); }
     });
@@ -29,7 +29,7 @@ class Far {
   size(w, h) { const { workArea: a } = screen.getPrimaryDisplay(); return { width: Math.min(w, a.width - 60), height: Math.min(h, a.height - 60) }; }
 
   async chats(id) {
-    const c = this.computers.get(id); const key = 'chats ' + id; if (this.front(key)) return; const w = new BrowserWindow({ ...this.size(1200, 820), minWidth: 720, minHeight: 480, title: `${c.name} – Uniroof`, autoHideMenuBar: true, show: false, transparent: true, frame: false, backgroundColor: '#00000000', icon: path.join(UI, 'icon.ico'), webPreferences: { preload: PRELOAD, contextIsolation: true, sandbox: true, spellcheck: false } });
+    const c = this.computers.get(id); const key = 'chats ' + id; if (this.front(key)) return; const w = new BrowserWindow({ ...this.size(1200, 820), minWidth: 720, minHeight: 480, title: `${c.name} – Uniroof`, autoHideMenuBar: true, show: false, ...this.looks(), webPreferences: { preload: PRELOAD, contextIsolation: true, sandbox: true, spellcheck: false } });
     const v = { w, hello: null }; this.open.set(key, v); w.on('closed', () => this.open.delete(key)); let seq = 0; const calls = new Map(); const sent = new Map(); const mine = {}; // mine: what this window remembers by itself
     const far = (name, ...args) => new Promise((ok, bad) => { if (!v.pipe || !v.hello) return bad(new Error(LOST)); const n = ++seq; calls.set(n, { ok, bad }); v.pipe.say({ id: n, name, args }); });
     const upload = async l => { const out = []; for (const f of l || []) { if (f.there) { out.push({ path: f.path, name: f.name }); continue; } if (!sent.has(f.path)) { const s = fs.statSync(f.path); if (!s.isFile()) throw new Error(`${f.name} is a folder. Only files can be attached here.`); if (s.size > 200e6) throw new Error(`${f.name} is larger than 200 MB.`); const r = await this.computers.link(this.computers.get(id)).request('POST', '/attach?name=' + encodeURIComponent(f.name || path.basename(f.path)), undefined, { stream: fs.createReadStream(f.path), ms: 120000 }); sent.set(f.path, r.path); } out.push({ path: sent.get(f.path), name: f.name }); } return out; };
@@ -49,7 +49,7 @@ class Far {
   async reason(id, kind) { try { const p = await this.computers.on(this.computers.get(id), l => l.live(kind)); p.close(); return 'It did not answer in time. Try again.'; } catch (e) { return e.message; } }
 
   async screen(id) {
-    const c = this.computers.get(id); const key = 'screen ' + id; if (this.front(key)) return; const w = new BrowserWindow({ ...this.size(1280, 780), minWidth: 480, minHeight: 320, title: c.name, autoHideMenuBar: true, icon: path.join(UI, 'icon.ico'), backgroundColor: '#000000', webPreferences: { preload: PRELOAD, contextIsolation: true, sandbox: true, backgroundThrottling: false } });
+    const c = this.computers.get(id); const key = 'screen ' + id; if (this.front(key)) return; const w = new BrowserWindow({ ...this.size(1280, 780), minWidth: 480, minHeight: 320, title: c.name, autoHideMenuBar: true, icon: this.icon, backgroundColor: '#000000', webPreferences: { preload: PRELOAD, contextIsolation: true, sandbox: true, backgroundThrottling: false } });
     const v = { w }; this.open.set(key, v); w.on('closed', () => this.open.delete(key)); this.dress(w); w.setMenu(null);
     this.handle(w, (name, [m]) => { if (name === 'again') return v.again(); if (name === 'input' && m && typeof m === 'object') return v.pipe?.say(m); throw new Error('Not allowed.'); });
     w.webContents.session.setPermissionRequestHandler((x, p, cb) => cb(p === 'clipboard-sanitized-write' || p === 'fullscreen' || p === 'keyboardLock')); w.webContents.on('before-input-event', (e, i) => { if (i.alt && i.key === 'F4') e.preventDefault(); }); // goes to the other computer; this window has its own close button

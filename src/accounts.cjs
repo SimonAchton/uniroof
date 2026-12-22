@@ -75,13 +75,13 @@ class Accounts {
   }
   use(id) { this.row(id); this.data.active = id; this.told(); }
   rename(id, name) { this.row(id).name = String(name).trim().slice(0, 40); this.told(); }
-  async signIn(id, openUrl) { const x = this.get(id); await x.signIn(openUrl); return x.status(); }
+  async signIn(id, openUrl, way) { const x = this.get(id); await x.signIn(openUrl, way); return x.status(); }
   cancelSignIn() { for (const x of this.open.values()) x.cancelSignIn?.(); }
   // A new account is kept only once its sign-in is complete, and only when it is not one that is already here.
-  async add(openUrl) {
+  async add(openUrl, way) {
     const id = randomUUID().slice(0, 8); this.data.list.push({ id, name: '', pending: true });
     try {
-      const s = await this.signIn(id, openUrl); if (!s.signedIn) throw new Error('Sign-in was not completed.');
+      const s = await this.signIn(id, openUrl, way); if (!s.signedIn) throw new Error('Sign-in was not completed.');
       for (const a of this.data.list) if (a.id !== id && !a.pending && s.email) {
         const o = await this.get(a.id).status(); if (o.signedIn && o.email === s.email && (o.org || '') === (s.org || '')) throw new Error(`That signed in ${s.email} again, which is already here. Switch to the other account in your browser first, then add it.`);
       }

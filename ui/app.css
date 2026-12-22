@@ -232,6 +232,10 @@ dialog .path { text-align: left; color: var(--text); overflow: hidden; text-over
 #main { display: flex; flex-direction: column; min-width: 0; min-height: 0; position: relative; }
 #top { display: flex; align-items: center; gap: 8px; height: 56px; padding: 6px 14px 0 12px; flex: none; transition: padding .38s var(--glide); }
 body:not(.pane) #top { padding-right: calc(var(--wc) + 22px); }
+/* On a Mac the system's own buttons lie over the top left: on the sidebar, or before the title when the sidebar is hidden. */
+body.mac { --wc: -4px; }
+.mac #winBtns { display: none; }
+.mac.noside:not(.full) #top { padding-left: 88px; }
 #winBtns { position: fixed; top: 16px; right: 16px; z-index: 5; display: flex; gap: 4px; }
 #winBtns .ico { width: 30px; height: 30px; border-radius: 50%; position: relative; -webkit-app-region: no-drag; }
 #winBtns .icon { width: 15px; height: 15px; }

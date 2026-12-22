@@ -1,7 +1,7 @@
 'use strict';
 // The browser pane: one page per chat or project, sharing sign-ins with each other but with nothing else on this computer.
 // Chats can use their own page through the browser_* tools; every new site needs the user's yes unless the chat has full access.
-const { WebContentsView, shell, session } = require('electron'); const path = require('node:path'); const { pathToFileURL } = require('node:url'); const { NAMES } = require('../hub.cjs');
+const { WebContentsView, shell, session } = require('electron'); const path = require('node:path'); const { pathToFileURL, fileURLToPath } = require('node:url'); const { NAMES } = require('../hub.cjs');
 const LOCAL = /^(localhost|127\.0\.0\.1|\[::1\]|[\w.-]+\.localhost)$/i; const KEEP = 6; const WORLD = 1207;
 function address(t) { t = t.trim(); if (/^(https?|file):\/\//i.test(t) || t === 'about:blank') return t; if (/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?([/?#]|$)/i.test(t)) return 'http://' + t; if (/^[\w-]+(\.[\w-]+)+(:\d+)?([/?#]|$)/.test(t)) return 'https://' + t; if (/^[a-z][a-z\d+.-]*:/i.test(t)) throw new Error('Only web addresses can be opened here.'); return 'https://www.google.com/search?q=' + encodeURIComponent(t); }
 
@@ -47,7 +47,7 @@ class Browser {
 
   // --- used by the chats themselves ---
   async allowed(chat, url) {
-    if (url === 'about:blank' || !url) return; const u = new URL(url); if (u.protocol === 'file:') { const f = path.normalize(decodeURIComponent(u.pathname).replace(/^\//, '')); const r = path.relative(chat.cwd, f); if (u.host || r.startsWith('..') || path.isAbsolute(r)) throw new Error('Only files in your working folder can be opened.'); return; }
+    if (url === 'about:blank' || !url) return; const u = new URL(url); if (u.protocol === 'file:') { const r = u.host ? '..' : path.relative(chat.cwd, fileURLToPath(u)); if (r.startsWith('..') || path.isAbsolute(r)) throw new Error('Only files in your working folder can be opened.'); return; }
     const s = this.hub.state(chat.id); if (LOCAL.test(u.hostname) || chat.mode === 'full' || chat.sites?.includes(u.host) || s.turn?.sites?.has(u.host)) return;
     const a = await this.hub.ask(chat.id, { ask: 'permission', title: `${NAMES[chat.provider]} wants to use ${u.host} in the browser`, detail: url, always: true }); if (!a || a.decision === 'deny') throw new Error('The user did not allow this site. Do not try another way to reach it.');
     if (a.decision === 'always') { chat.sites = [...(chat.sites || []), u.host]; this.hub.changed(chat); } else if (s.turn) (s.turn.sites ||= new Set()).add(u.host);
