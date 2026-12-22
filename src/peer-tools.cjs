@@ -32,6 +32,7 @@ function peerTools(hub, chatId) {
   const web = (name, description, schema, readOnly) => ({ name: 'browser_' + name, description, schema, readOnly, run: wrap(a => hub.browser.tool(me, name, a)) }); const ref = z.number().int().min(1).describe('Number in brackets from the latest reading of the page');
   const pc = (name, description, schema, readOnly) => ({ name: 'computer_' + name, description, schema, readOnly, run: wrap(a => hub.computers.tool(me, name, a)) }); const computer = z.string().describe('Name from computer_list');
   const me = hub.chat(chatId); const ai = z.enum(['any', 'claude', 'gpt']).optional().describe('Default any: the best fit is chosen automatically. Set it only when the user asks for one, or for a second opinion from the other AI.');
+  const guard = t => ({ ...t, run: async a => { const r = hub.keeper?.tool(me, 'mcp__uniroof__' + t.name, a); return r?.note ? text(r.note, true) : t.run(a); } }); // the user's hard blocks, for every agent
   return [
     { name: 'list_chats', description: "List the user's other chats in Uniroof with their id, title, AI, status and folder.", schema: {}, readOnly: true,
       run: wrap(async () => { const l = hub.peers(chatId); return l.length ? JSON.stringify(l, null, 1) : 'There are no other chats open.'; }) },
@@ -67,7 +68,7 @@ function peerTools(hub, chatId) {
         seconds: z.number().int().min(1).max(14400).optional().describe('How long to let it run, default 60'), pictures: z.array(z.number().min(0)).max(10).optional().describe('Seconds after the start at which to take a picture of the screen'), collect: z.array(z.string()).max(10).optional().describe('Files to bring back, as patterns inside the folder, e.g. **/*.log. Only new or changed ones are taken.'),
         frame_rate: z.string().optional().describe('Pattern whose first group is a frame rate in the output or logs, if they are not written like "60 fps"'), computers: z.array(z.string()).optional().describe('Names from computer_list, or "this computer". Default: this one and all paired ones that are on.') }, false),
     ] : []),
-  ];
+  ].map(guard);
 }
 const describe = (n, a = {}) => ({ list_chats: 'Looked at your other chats', read_chat: `Read chat ${a.chat}`, send_message: 'Message another chat', start_helper: 'Start a helper', start_chat: 'Start a chat', read_terminal: 'Read the terminal',
   browser_open: `Opened ${String(a.url || '').replace(/^https?:\/\//, '').slice(0, 70)}`, browser_read: 'Read the page', browser_screenshot: 'Looked at the page', browser_click: 'Clicked on the page', browser_type: 'Filled in a field',

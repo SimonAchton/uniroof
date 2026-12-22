@@ -11,7 +11,9 @@ A desktop app for Windows, macOS and Linux that puts Claude, GPT and other codin
 - Five access modes: ask first, edit files, auto (a second AI check looks at risky steps), plan only, and bypass permissions. Give a chat or a whole project access to more folders.
 - Search inside every chat, including the ones in Claude Code and Codex, and branch a new chat from any reply.
 - Review changes piece by piece: keep one, undo another.
-- A project brief (plan, progress, to-dos, memory) that every chat in a project reads and updates.
+- An overview for each project: goal, milestones with the day they were reached or are expected, to-dos, rules, latest decisions and which chats are working. It is kept in a few short files that you and every chat read and update, outside git unless you say otherwise.
+- A map of the project, so that chats go straight to the right file. A small model can write the first version, and lines that point to files that no longer exist are marked.
+- Blocks: files and folders no chat in a project may change or read, and commands none may run, in every access mode. A program that a chat starts can get around the first check. Such a change is found after the answer, and you can put the file back.
 - Separate git copies, so chats do not write over each other. Setup and cleanup commands come only from the app's own settings, and removing work that exists nowhere else asks twice.
 - Usage for both subscriptions, several sign-ins per AI, a context meter for each chat, and a count of running agents.
 - A browser pane, a terminal and a file view, in light and dark.

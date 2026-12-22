@@ -80,6 +80,9 @@ class Acp {
     if (m.method !== 'session/request_permission') throw new Error('Not supported by Uniroof: ' + m.method);
     const t = this.sessions.get(p.sessionId); const opts = p.options || []; const pick = kind => opts.find(o => o.kind === kind)?.optionId;
     const chat = t && this.hub.chat(t.chatId); if (!chat) return { outcome: { outcome: 'cancelled' } };
+    const step = p.toolCall || {}; const own = t.tools.get(step.toolCallId) || {}; const kind = step.kind || own.kind; const raw = step.rawInput || own.rawInput;
+    const stop = this.hub.keeper?.tool(chat, `mcp__agent__${['read', 'search', 'think'].includes(kind) ? 'read' : kind === 'execute' ? 'run' : kind === 'delete' || kind === 'move' ? 'remove' : 'write'}`, { ...(raw && typeof raw === 'object' ? raw : {}), locations: step.locations || own.locations || [] });
+    if (stop?.note) { this.hub.put(chat.id, { kind: 'tool', title: 'Blocked: ' + (step.title || own.title || 'a step'), detail: cap(JSON.stringify(raw || '', null, 2), 6000), output: stop.note, status: 'declined' }); const no = pick('reject_once') || pick('reject_always'); return { outcome: no ? { outcome: 'selected', optionId: no } : { outcome: 'cancelled' } }; }
     if (chat.mode === 'full' && (pick('allow_once') || pick('allow_always'))) return { outcome: { outcome: 'selected', optionId: pick('allow_once') || pick('allow_always') } };
     const tc = p.toolCall || {}; const known = t.tools.get(tc.toolCallId) || {};
     const r = await this.hub.ask(t.chatId, { ask: 'permission', title: `${this.name} wants to ${tc.title || known.title || 'use a tool'}`, detail: cap(JSON.stringify(tc.rawInput || known.rawInput || '', null, 2), 6000), always: !!pick('allow_always') });
@@ -120,7 +123,8 @@ class Acp {
     }
     if (!r) {
       if (chat.session && job) this.hub.carryOver(chat, job, this.hub.upTo(chat, job)); // the agent could not open it again: it reads the conversation instead
-      r = await this.call('session/new', { ...base, ...(this.caps.sessionCapabilities?.systemPrompt ? { systemPrompt: instructions(chat) } : {}) });
+      const words = instructions(chat); const own = !!this.caps.sessionCapabilities?.systemPrompt; if (!own) t.intro = words; // before the session is set: a new chat is given the project's hub page
+      r = await this.call('session/new', { ...base, ...(own ? { systemPrompt: words } : {}) });
     }
     Object.assign(t, { id: r.sessionId, models: r.models || null, modes: r.modes || null, config: r.configOptions || null, fresh: fresh && !this.caps.sessionCapabilities?.systemPrompt });
     this.sessions.set(r.sessionId, t); this.learn(t);
@@ -129,7 +133,7 @@ class Acp {
   async turn(chat, job) {
     const t = await this.attach(chat, job); const want = job.run?.model || chat.model; t.turn++;
     if (want) await this.setModel(t, want).catch(() => {}); await this.setMode(t, chat.mode).catch(() => {});
-    let words = job.text; if (t.fresh) { words = `[Uniroof: how this chat works]\n${instructions(chat)}\n[End]\n\n${words}`; t.fresh = false; t.dirs = null; }
+    let words = job.text; if (t.fresh) { words = `[Uniroof: how this chat works]\n${t.intro || instructions(chat)}\n[End]\n\n${words}`; t.fresh = false; t.intro = ''; t.dirs = null; }
     const dirs = (this.hub.dirs?.(chat) || []).join('\n'); if (t.dirs === undefined || t.dirs === null) t.dirs = dirs; else if (t.dirs !== dirs) { t.dirs = dirs; words = `[Uniroof: the user changed which other folders this chat may use. Now: ${dirs ? dirs.replace(/\n/g, ', ') : 'none'}]\n\n${words}`; }
     const prompt = []; for (const f of job.files) { const type = IMAGE[path.extname(f.path).toLowerCase()]; if (type && this.caps.promptCapabilities?.image) prompt.push({ type: 'image', mimeType: type, data: fs.readFileSync(f.path).toString('base64') }); else words += attached(f.path); }
     prompt.unshift({ type: 'text', text: words });
@@ -144,7 +148,8 @@ class Acp {
     await this.call('session/prompt', { sessionId: t.id, prompt: [{ type: 'text', text: '/' + c.name }] }).finally(() => this.endMessage(t));
   }
   async commands(chat) { return this.sessions.get(chat.session)?.commands || []; }
-  configure(chat) { const t = this.sessions.get(chat.session); if (t && !this.hub.state?.(chat.id)?.busy) this.setMode(t, chat.mode).catch(() => {}); }
+  configure(chat, role) { const t = this.sessions.get(chat.session); if (t && role) t.fresh = true; // the instructions are said again with the next message
+    if (t && !this.hub.state?.(chat.id)?.busy) this.setMode(t, chat.mode).catch(() => {}); }
   async stop(chat) { if (this.sessions.has(chat.session)) this.write({ method: 'session/cancel', params: { sessionId: chat.session } }); }
   async close(chat) {
     if (!this.sessions.has(chat.session)) return; await this.stop(chat);

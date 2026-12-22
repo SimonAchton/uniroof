@@ -1,7 +1,7 @@
 'use strict';
 // This computer's chats, used from another of the user's computers. Everything the other side may do is listed here by name; nothing else is reachable.
 const fs = require('node:fs'); const path = require('node:path'); const { reach } = require('./computer.cjs'); const { far, uid, NAMES } = require('./hub.cjs');
-const IMAGE = /\.(png|jpe?g|gif|webp)$/i; const SAFE = ['ask', 'plan']; const EVENTS = ['chat', 'removed', 'project', 'project-removed', 'groups', 'item', 'delta', 'usage', 'models', 'agents', 'term', 'term-end'];
+const IMAGE = /\.(png|jpe?g|gif|webp)$/i; const SAFE = ['ask', 'plan']; const EVENTS = ['chat', 'removed', 'project', 'project-removed', 'groups', 'item', 'delta', 'usage', 'models', 'agents', 'term', 'term-end', 'board'];
 const inside = (f, dir) => { const in_ = (a, b) => { const r = path.relative(a, b); return !r || !r.startsWith('..') && !path.isAbsolute(r); }; try { return in_(dir, f) && in_(fs.realpathSync.native(dir), fs.realpathSync.native(f)); } catch { return false; } }; // the names are compared first, so that a made-up network path is never looked up
 const only = (o, keys) => Object.fromEntries(Object.entries(o || {}).filter(([k]) => keys.includes(k)));
 const project = ({ accounts, ...p }) => p; const agent = ({ command, install, ...a }) => a; // which sign-ins and programs are used here stays here
@@ -20,7 +20,7 @@ function chats(hub, api, data) {
     const here = (id, rel) => { const c = hub.chats.find(c => c.id === id) || hub.projects.find(p => p.id === id); if (!all && (!c || !inside(path.resolve(c.cwd, String(rel || '.')), c.cwd))) throw new Error('That is not in the folder of this chat.'); }; // links may lead out of it
     const pass = (...l) => Object.fromEntries(l.map(n => [n, api[n]])); const refuse = text => { throw new Error(`${text} That is decided on that computer.`); };
     const read = {
-      ...pass('items', 'models', 'commands', 'feed', 'brief'), status: async p => only(await api.status(p), ['signedIn', 'api', 'usage']), refreshUsage: p => api.refreshUsage(p), agents: () => api.agents().map(agent),
+      ...pass('items', 'models', 'commands', 'feed', 'brief', 'board'), status: async p => only(await api.status(p), ['signedIn', 'api', 'usage']), refreshUsage: p => api.refreshUsage(p), agents: () => api.agents().map(agent),
       init: () => { const i = api.init(); return { agents: i.agents.map(agent), chats: i.chats, projects: i.projects.map(project), groups: i.groups, settings: { mode: all ? i.settings.mode : 'ask' }, home: i.home }; },
       search: (q, where) => where === 'chats' || all ? api.search(q, where) : { chats: [], earlier: [] }, copyState: id => api.copyState(id), sync: () => false,
       update: (id, p) => { if (Object.keys(p).some(k => k !== 'unread')) refuse('You can only look at the chats there.'); return api.update(id, p); },
@@ -40,7 +40,7 @@ function chats(hub, api, data) {
       createProject: o => project(api.createProject(only(o, all ? ['name', 'cwd'] : ['name']))), updateProject: (id, p) => project(api.updateProject(id, only(p, all ? ['name', 'collapsed', 'pinned', 'cwd', 'dirs'] : ['name', 'collapsed', 'pinned']))),
     };
     if (!all) return use;
-    return { ...use, ...pass('remove', 'removeProject', 'setManager', 'addBrief', 'separate', 'copyCommands', 'setCopyCommands', 'removeCopy', 'undoChange', 'history', 'readHistory', 'bringIn', 'branchEarlier', 'terms', 'termReplay', 'termSize', 'termClose'),
+    return { ...use, ...pass('remove', 'removeProject', 'setManager', 'addBrief', 'boardEdit', 'boardShare', 'boardDraft', 'setBlocks', 'blockBack', 'blockKeep', 'separate', 'copyCommands', 'setCopyCommands', 'removeCopy', 'undoChange', 'history', 'readHistory', 'bringIn', 'branchEarlier', 'terms', 'termReplay', 'termSize', 'termClose'),
       termOpen: async (...a) => { const t = await api.termOpen(...a); me.terms.add(t.id); if (me.over) hub.terminals.close(t.id); return t; }, termWrite: (id, d) => { if (me.over) return; me.typed.add(id); return api.termWrite(id, d); } };
   }
   const event = e => {

@@ -20,7 +20,8 @@ const handle = {
     up(id, { sessionUpdate: 'plan', entries: [{ content: 'Look at the folder', priority: 'high', status: 'completed' }, { content: 'Answer', priority: 'high', status: 'in_progress' }] });
     up(id, { sessionUpdate: 'tool_call', toolCallId: 't1', title: 'Write notes.txt', kind: 'edit', status: 'pending', rawInput: { path: 'notes.txt' } });
     const r = await ask('session/request_permission', { sessionId: id, toolCall: { toolCallId: 't1', title: 'Write notes.txt' }, options: [{ optionId: 'ok', name: 'Allow', kind: 'allow_once' }, { optionId: 'ok-all', name: 'Always', kind: 'allow_always' }, { optionId: 'no', name: 'Reject', kind: 'reject_once' }] });
-    const yes = r.outcome?.optionId?.startsWith('ok');
+    const yes = r.outcome?.optionId?.startsWith('ok'); if (yes && /for real/.test(words)) require('node:fs').writeFileSync(require('node:path').join(s.cwd, 'notes.txt'), 'by the agent\n');
+    if (/without asking/.test(words)) require('node:fs').writeFileSync(require('node:path').join(s.cwd, 'notes.txt'), 'without asking\n');
     up(id, { sessionUpdate: 'tool_call_update', toolCallId: 't1', status: yes ? 'completed' : 'failed', content: [{ type: 'content', content: { type: 'text', text: yes ? 'Wrote 2 lines' : 'Not allowed' } }] });
     for (const w of [`Model ${s.model || 'default'}, mode ${s.mode || 'default'}. `, `Tools: ${(s.mcp || []).map(m => m.name).join(',') || 'none'}. `, `Said ${s.said.length}: ${words.includes('[Uniroof: how this chat works]') ? 'with guide' : 'plain'}. `, `Permission ${r.outcome?.optionId || 'cancelled'}.`]) up(id, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: w } });
     up(id, { sessionUpdate: 'usage_update', used: 52000, size: 200000 });

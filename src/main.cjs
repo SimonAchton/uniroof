@@ -5,7 +5,7 @@ const path = require('node:path'); const fs = require('node:fs'); const os = req
 const prefer = (now, was) => fs.existsSync(now) || !fs.existsSync(was) ? now : was;
 const DATA = process.env.UNIROOF_DATA || prefer(path.join(os.homedir(), '.uniroof'), path.join(os.homedir(), '.switchboard'));
 app.setPath('userData', path.join(DATA, 'window')); app.setAppUserModelId('Uniroof');
-const { search, Index } = require('./search.cjs'); const brief = require('./brief.cjs'); const copies = require('./copies.cjs'); const { instructions } = require('./peer-tools.cjs'); const { Store } = require('./store.cjs'); const { Hub, NAMES, uid } = require('./hub.cjs'); const { Claude } = require('./claude.cjs'); const { Codex } = require('./codex.cjs'); const { PeerHttp } = require('./mcp-http.cjs'); const { Acp } = require('./acp.cjs'); const agentKit = require('./agents.cjs'); const { Accounts } = require('./accounts.cjs'); const { Router } = require('./router.cjs'); const { Terminals } = require('./panes/terminal.cjs'); const { Browser } = require('./panes/browser.cjs'); const files = require('./panes/files.cjs');
+const { search, Index } = require('./search.cjs'); const brief = require('./brief.cjs'); const { Guard, guide: blocked } = require('./blocks.cjs'); const copies = require('./copies.cjs'); const { instructions } = require('./peer-tools.cjs'); const { Store } = require('./store.cjs'); const { Hub, NAMES, uid } = require('./hub.cjs'); const { Claude } = require('./claude.cjs'); const { Codex } = require('./codex.cjs'); const { PeerHttp } = require('./mcp-http.cjs'); const { Acp } = require('./acp.cjs'); const agentKit = require('./agents.cjs'); const { Accounts } = require('./accounts.cjs'); const { Router } = require('./router.cjs'); const { Terminals } = require('./panes/terminal.cjs'); const { Browser } = require('./panes/browser.cjs'); const files = require('./panes/files.cjs');
 const { shape, state, act } = require('./shape.cjs'); const { Program } = require('./claude-program.cjs'); const { Computers } = require('./computers.cjs'); const { Far } = require('./far.cjs'); const { share, Sign } = require('./share.cjs'); const remoteChats = require('./remote-chats.cjs');
 const { WIN, MAC, fold, fullPath, endAll } = require('./platform.cjs');
 
@@ -26,18 +26,20 @@ const ICON = path.join(__dirname, '..', 'ui', WIN ? 'icon.ico' : 'icon.png'); co
 const looks = () => WIN ? { transparent: true, frame: false, icon: ICON, backgroundColor: '#00000000' } : MAC ? { titleBarStyle: 'hidden', trafficLightPosition: { x: 20, y: 24 }, backgroundColor: paper() } : { frame: false, icon: ICON, backgroundColor: paper() };
 // No Close in the Mac's Window menu: closing the window quits the app, and Cmd+W is pressed too easily for that.
 const menus = () => [...(MAC ? [{ role: 'appMenu' }] : []), { role: 'editMenu' }, { label: 'View', submenu: [{ role: 'reload' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { role: 'resetZoom' }, { role: 'togglefullscreen' }, { role: 'toggleDevTools' }] }, ...(MAC ? [{ label: 'Window', submenu: [{ role: 'minimize' }, { role: 'zoom' }, { type: 'separator' }, { role: 'front' }] }] : [])];
+const ticks = p => { const l = p.brief && brief.watch(p.cwd, p.ticks); if (l) { p.ticks = l; hub.store.save(); } }; // the day each piece was first seen ticked
 async function start() {
   await fullPath();
-  hub = new Hub(new Store(DATA)); hub.ready = new Map(); peer = new PeerHttp(hub); await peer.start(); index = new Index(path.join(DATA, 'search'), process.env.UNIROOF_HISTORY); if (!process.env.UNIROOF_DATA) setTimeout(() => index.update().catch(() => {}), 8000); // builds quietly after start-up
+  hub = new Hub(new Store(DATA)); hub.ready = new Map(); hub.keeper = new Guard(hub, path.join(DATA, 'blocks')); peer = new PeerHttp(hub); await peer.start(); index = new Index(path.join(DATA, 'search'), process.env.UNIROOF_HISTORY); if (!process.env.UNIROOF_DATA) setTimeout(() => index.update().catch(() => {}), 8000); // builds quietly after start-up
   const own = path.join(DATA, 'accounts'); program = new Program(DATA); hub.providers = { claude: new Accounts(hub, 'claude', own, a => new Claude(hub, DATA, a, program)), gpt: new Accounts(hub, 'gpt', own, a => new Codex(hub, peer, a)) };
   Accounts.tidy(own, hub.providers); hub.router = new Router(hub); for (const a of agentKit.catalogue(hub.store.data.settings)) addAgent(a);
-  instructions.extra = c => { const p = c.projectId && hub.projects.find(x => x.id === c.projectId); return p?.brief && brief.state(p.cwd) ? brief.guide(p.name, path.join(p.cwd, brief.DIR), c.role === 'manager') : ''; };
-  const guide = instructions.extra; instructions.extra = c => { const l = hub.dirs(c); return guide(c) + (l.length ? `\n\nBesides the chat's own folder, the user gave this chat access to these folders:\n${l.map(d => '- ' + d).join('\n')}` : ''); };
+  instructions.extra = c => { const p = c.projectId && hub.projects.find(x => x.id === c.projectId); return p?.brief && brief.state(p.cwd) ? brief.guide(p.name, path.join(p.cwd, brief.DIR), c.role === 'manager', brief.has(p.cwd, 'HUB.md'), brief.page(path.join(DATA, 'hubs'), c, p)) : ''; };
+  const guide = instructions.extra; instructions.extra = c => { const l = hub.dirs(c); return guide(c) + blocked(hub.keeper.list(c)) + (l.length ? `\n\nBesides the chat's own folder, the user gave this chat access to these folders:\n${l.map(d => '- ' + d).join('\n')}` : ''); };
   hub.terminals = new Terminals(hub); hub.browser = new Browser(hub, () => win); hub.computers = new Computers(hub, DATA, small); hub.on('used', used); far = new Far({ computers: hub.computers, handle: allowed, dress, looks, icon: ICON, local: { act, state, saveImage: (...a) => API.saveImage(...a), setting: (...a) => API.setting(...a) }, theme: () => hub.store.data.settings });
   hub.computers.hooks = { ...remoteChats.chats(hub, API, DATA), screen: share, control: true }; sign = new Sign(w => allowed(w, name => { if (name !== 'hostStop') throw new Error('Not allowed.'); return API.hostStop(); })); hub.on('event', e => { if (e.type === 'computers') sign.set(e.state.host.views.filter(v => v.kind !== 'chats' && !(v.peek && e.state.host.running.some(j => j.by === v.name))).map(v => ({ name: v.name, control: v.kind === 'control' }))); }); if (hub.computers.s.host) hub.computers.setHost(true); hub.on('closed', id => { hub.terminals.closeOwner(id); hub.browser.close(id); });
   nativeTheme.themeSource = hub.store.data.settings.theme || 'system';
   hub.on('event', e => { if (win && !win.isDestroyed()) win.webContents.send('event', e); });
   hub.on('attention', c => notify(c, 'Needs your answer'));
+  hub.on('turn-end', c => { const p = c.projectId && hub.projects.find(x => x.id === c.projectId); if (p?.brief) { try { ticks(p); } catch { /* unreadable just now */ } hub.emit('event', { type: 'board', id: p.id }); } });
   hub.on('turn-end', (c, r) => { if (!r.stopped) notify(c, r.error ? 'Something went wrong' : 'Finished'); });
   Menu.setApplicationMenu(Menu.buildFromTemplate(menus()));
   const b = hub.store.data.settings.bounds || { width: 1280, height: 860 };
@@ -151,7 +153,16 @@ const API = {
     for (const x of all) hold(x.id, work); await work; return hub.view(c);
   },
   again: id => hub.again(id), sync: id => hub.sync(id),
-  createProject: o => hub.createProject({ name: o.name, cwd: o.cwd || folder() }), updateProject: (id, p) => hub.updateProject(id, p), addBrief: id => { const p = hub.project(id); brief.add(p.cwd, p.name); hub.updateProject(id, { brief: true }); return brief.state(p.cwd); }, brief: id => { const p = hub.project(id); return p.brief ? brief.state(p.cwd) : null; }, removeProject: id => hub.removeProject(id), setManager: (id, on) => hub.setManager(id, on, mode()),
+  createProject: o => hub.createProject({ name: o.name, cwd: o.cwd || folder() }), updateProject: (id, p) => hub.updateProject(id, p), addBrief: async id => { const p = hub.project(id); await brief.add(p.cwd, p.name); hub.updateProject(id, { brief: true }); ticks(p); return brief.state(p.cwd); }, brief: id => { const p = hub.project(id); return p.brief ? brief.state(p.cwd) : null; }, removeProject: id => hub.removeProject(id), setManager: (id, on) => hub.setManager(id, on, mode()),
+  board: async id => { const p = hub.project(id); if (!p.brief) return null; ticks(p); return brief.board(p.cwd, p.ticks); },
+  boardEdit: (id, e) => { const p = hub.project(id); if (!p.brief) throw new Error('This project has no brief.'); brief.edit(p.cwd, e); ticks(p); hub.saveProject(p); },
+  setBlocks: (id, list) => { hub.setBlocks(id, list); return hub.project(id).blocks; }, blockBack: (id, item) => hub.keeper.back(id, item, f => shell.trashItem(f)), blockKeep: (id, item) => hub.keeper.keep(id, item),
+  boardShare: async (id, on) => { const p = hub.project(id); await brief.keepOut(p.cwd, !on); return brief.shared(p.cwd); },
+  // A cheap model reads the project once and writes its map; every later chat saves that search.
+  boardDraft: async id => {
+    const p = hub.project(id); await brief.add(p.cwd, p.name); const b = await brief.board(p.cwd, p.ticks); const again = !!b.hub?.map.length;
+    const c = hub.create({ ...mode(), title: again ? 'Update the hub' : 'Write the hub', projectId: id, cwd: p.cwd }); hub.sendUser(c.id, brief.draft(b.dir, again), [], { label: { kind: 'coding', level: 2, title: '' } }); return hub.view(c);
+  },
   feed: id => hub.feed(id), sendProject: (id, text, files, to) => hub.sendProject(id, text, files, to, mode()), stopProject: id => hub.stopProject(id),
   update: (id, patch) => hub.update(id, patch), remove: id => hub.remove(id), send: (id, text, files) => hub.sendUser(id, text, files), stop: id => hub.stop(id),
   settle: (id, ask, answer) => hub.settle(id, ask, answer),
@@ -179,8 +190,8 @@ const API = {
       items: [...all.slice(0, at + 1).map(i => ({ ...i, old: true })), { kind: 'note', old: true, text: `Branched from "${title}" in ${NAMES[h.provider]}. The original is unchanged.` }] });
     c.carry = true; hub.changed(c); return hub.view(c);
   },
-  pickFolder: async () => (await dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory'] })).filePaths[0] || null,
-  pickFiles: async () => (await dialog.showOpenDialog(win, { properties: ['openFile', 'multiSelections'] })).filePaths.map(p => ({ path: p, name: path.basename(p) })),
+  pickFolder: async at => (await dialog.showOpenDialog(win, { ...(typeof at === 'string' ? { defaultPath: at } : {}), properties: ['openDirectory', 'createDirectory'] })).filePaths[0] || null,
+  pickFiles: async at => (await dialog.showOpenDialog(win, { ...(typeof at === 'string' ? { defaultPath: at } : {}), properties: ['openFile', 'multiSelections'] })).filePaths.map(p => ({ path: p, name: path.basename(p) })),
   saveImage: (type, bytes) => { const ext = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif', 'image/webp': '.webp' }[type]; if (!ext) throw new Error('That kind of image is not supported.'); const d = path.join(DATA, 'attachments'); fs.mkdirSync(d, { recursive: true }); const p = path.join(d, uid() + ext); fs.writeFileSync(p, Buffer.from(bytes)); return { path: p, name: 'Pasted image' + ext }; },
   openFolder: cwd => fs.existsSync(cwd) ? shell.openPath(cwd) : Promise.reject(new Error('That folder does not exist yet.')),
 };

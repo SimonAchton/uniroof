@@ -58,8 +58,9 @@ function mapItem(it) {
 
 // The OpenAI app's own browser and screen tools only work inside that app. Chats here use the browser pane instead.
 const OWN_TOOLS = ['browser', 'unified-computer-use'].flatMap(n => ['-c', `plugins.${n}@openai-bundled.enabled=false`]);
+const refused = m => m.tool_name === 'apply_patch' ? 'changing ' + [...String(m.tool_input?.command || '').matchAll(/^\*\*\* (?:Add|Update|Delete) File: (.+)$/gm)].map(x => path.basename(x[1])).join(', ') : String(m.tool_input?.command || m.tool_name).replace(/\s+/g, ' ').slice(0, 80);
 class Codex {
-  constructor(hub, peer, account = { id: 'main' }) { this.hub = hub; this.account = account; this.peer = peer; this.waiting = new Map(); this.threads = new Map(); this.parents = new Map(); this.quicks = new Map(); this.names = new Map(); this.skills = new Map(); this.seq = 0; this.outdated = new Set(); }
+  constructor(hub, peer, account = { id: 'main' }) { this.hub = hub; this.account = account; this.peer = peer; this.waiting = new Map(); this.threads = new Map(); this.parents = new Map(); this.quicks = new Map(); this.names = new Map(); this.skills = new Map(); this.seq = 0; this.outdated = new Set(); this.bare = new Set(); }
   used(s) { if (s.limitId && s.limitId !== (this.limitId ||= s.limitId)) return; this.usage = usage.gpt(s, this.usage); this.hub.emit('event', { type: 'usage', provider: 'gpt', account: this.account.id, usage: this.usage }); } // other buckets are for single models
 
   start() { return this.ready ||= this.boot().catch(e => { this.ready = null; throw e; }); }
@@ -70,13 +71,13 @@ class Codex {
     this.account.prepare?.(); const own = this.account.dir ? { CODEX_HOME: this.account.dir, CODEX_SQLITE_HOME: path.join(os.homedir(), '.codex') } : {}; // the list of chats is shared with main
     const p = this.proc = spawn(exe, [...OWN_TOOLS, 'app-server'], { env: { ...cleanEnv(), ...own }, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
     p.stderr.on('data', d => { this.stderr = ((this.stderr || '') + d).slice(-2000); }); p.stdin.on('error', () => {});
-    p.on('error', () => this.down(p)); p.on('exit', () => this.down(p));
+    p.on('error', () => this.down(p)); p.on('exit', (code, signal) => { this.exit = signal || code; this.down(p); });
     readline.createInterface({ input: p.stdout }).on('line', l => { let m; try { m = JSON.parse(l); } catch { return; } this.incoming(m); });
     await this.raw('initialize', { clientInfo: { name: 'uniroof', title: 'Uniroof', version: '0.1.0' }, capabilities: { experimentalApi: true } });
     this.write({ method: 'initialized' });
   }
   down(p) {
-    if (this.proc !== p) return; this.proc = null; this.ready = null; this.login?.({ error: 'Sign-in was not completed.' });
+    if (this.proc !== p) return; this.proc = null; this.ready = null; this.hooked = null; this.bare.clear(); this.login?.({ error: 'Sign-in was not completed.' });
     const e = new Error('The GPT connection closed. Send your message again to reconnect.');
     for (const w of this.waiting.values()) w.reject(e); this.waiting.clear();
     for (const t of this.threads.values()) t.done?.reject(e); this.threads.clear();
@@ -163,21 +164,42 @@ class Codex {
     }
   }
 
+  // The user's hard blocks. Codex runs our hook before every step, also in full access; only ours is marked as trusted, and only for the chats that need it.
+  guardHook() { return this.hooked ||= this.makeHook().catch(e => { this.hooked = null; throw e; }); }
+  async makeHook() {
+    const url = this.peer.hook(this, m => this.blocked(m)); const lost = 'Uniroof could not check this step against the blocks of the user, so it was not carried out.';
+    const command = WIN ? `curl.exe -s -f --data-binary "@-" ${url}; if ($LASTEXITCODE) { [Console]::Error.WriteLine("${lost}"); exit 2 }` : `curl -s -f --data-binary @- ${url} || { echo "${lost}" >&2; exit 2; }`;
+    const hooks = { PreToolUse: [{ hooks: [{ type: 'command', command, timeout: 20 }] }] };
+    const r = await this.call('thread/start', { cwd: os.tmpdir(), ephemeral: true, approvalPolicy: 'never', sandbox: 'read-only', config: { hooks } }); const l = await this.call('hooks/list', { threadId: r.thread.id }).catch(() => null); this.raw('thread/unsubscribe', { threadId: r.thread.id }).catch(() => {});
+    const own = l?.data.flatMap(e => e.hooks).find(h => h.command === command); if (!own) throw new Error('This project has blocks, and the GPT program on this computer is too old to keep to them. Update the ChatGPT app, or use Claude for this chat.');
+    return { ...hooks, state: { [own.key]: { trusted_hash: own.currentHash } } };
+  }
+  blocked(m) {
+    let id = m.session_id; while (id && !this.threads.has(id)) id = this.parents.get(id); const c = this.threads.has(id) && this.hub.chat(this.threads.get(id).chatId);
+    const r = c ? this.hub.keeper?.tool(c, m.tool_name, m.tool_input) : { note: 'Uniroof does not know this chat, so the step was not carried out.' }; if (!r || r.input) return {};
+    if (c) this.hub.put(c.id, { kind: 'tool', title: 'Blocked: ' + refused(m), detail: cap(String(m.tool_input?.command || JSON.stringify(m.tool_input, null, 2)), 6000), output: r.note, status: 'declined' }); // Codex itself does not show refused steps
+    return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: r.note } };
+  }
   async family(name) { return (this.modelList ||= await this.models()).filter(m => m.id.endsWith('-' + name)).sort((a, b) => parseFloat(b.id.slice(4)) - parseFloat(a.id.slice(4)))[0]?.id; }
   // Codex keeps a chat it once opened in memory and does not notice when it goes on elsewhere (another account, the other app). Only a restart reads it again.
   quiet() { return !this.quicks.size && !this.waiting.size && !this.login && ![...this.threads.values()].some(t => t.done); }
   renew() { if (this.outdated.size && this.quiet()) this.closeAll(); }
   async attach(chat, want) {
+    if (this.bare.has(chat.session) && this.hub.keeper?.of(chat)) { // loaded before its project had blocks: Codex only takes up our check in a new program
+      this.threads.delete(chat.session); this.outdated.add(chat.session); if (!this.quiet()) this.hub.put(chat.id, { kind: 'note', text: 'Waiting for the other GPT chats to finish, so that the new blocks count here too.' });
+    }
     while (this.outdated.has(chat.session)) { this.renew(); if (this.outdated.has(chat.session)) await new Promise(r => setTimeout(r, 400)); if (this.hub.state?.(chat.id).turn?.stopped) throw new Error('Stopped.'); }
     if (chat.session && this.threads.has(chat.session)) return this.threads.get(chat.session);
     fs.mkdirSync(chat.cwd, { recursive: true });
     const sol = await this.family('sol').catch(() => null); const luna = await this.family('luna').catch(() => null); const astra = await this.family('astra').catch(() => null);
     const sizes = sol && luna && astra ? `\n- Model for each built-in helper agent: ${luna} at low effort for lookups, searches and simple edits; ${sol} at medium effort for ordinary work; ${astra} at high effort only for hard problems.` : '';
+    const hooks = this.hub.keeper?.of(chat) ? await this.guardHook() : null;
     const base = { cwd: chat.cwd, approvalPolicy: approval(chat.mode), approvalsReviewer: reviewer(chat.mode), sandbox: SANDBOX[chat.mode], developerInstructions: instructions(chat) + sizes,
-      config: { 'mcp_servers.uniroof': { ...this.peer.config(chat.id), tool_timeout_sec: 1800 }, project_doc_fallback_filenames: ['CLAUDE.md'], project_doc_max_bytes: 65536, ...(sol ? { 'agents.default_subagent_model': sol, 'agents.default_subagent_reasoning_effort': 'medium' } : {}) }, ...(want.model ? { model: want.model } : {}) };
+      config: { ...(hooks ? { hooks } : {}), 'mcp_servers.uniroof': { ...this.peer.config(chat.id), tool_timeout_sec: 1800 }, project_doc_fallback_filenames: ['CLAUDE.md'], project_doc_max_bytes: 65536, ...(sol ? { 'agents.default_subagent_model': sol, 'agents.default_subagent_reasoning_effort': 'medium' } : {}) }, ...(want.model ? { model: want.model } : {}) };
     const r = chat.session ? await this.call('thread/resume', { threadId: chat.session, excludeTurns: true, ...base })
       : chat.forkFrom ? await this.call('thread/fork', { threadId: chat.forkFrom, excludeTurns: true, ...base })
         : await this.call('thread/start', base);
+    if (hooks) this.bare.delete(r.thread.id); else this.bare.add(r.thread.id);
     const t = { chatId: chat.id, done: null, turnId: null }; this.threads.set(r.thread.id, t);
     chat.session = r.thread.id; chat.forkFrom = null; chat.activeModel = r.model; this.hub.changed(chat); return t;
   }

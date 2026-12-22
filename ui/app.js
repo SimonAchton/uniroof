@@ -182,6 +182,7 @@ function draw(item) {
   }
   if (item.kind === 'todo') return todoView(item, 'Plan');
   if (item.kind === 'error') return el('div.card', {}, inProject ? speaker(item) : null, el('p.error', {}, item.text), S.far ? null : item.code?.startsWith('signin-') ? el('div.go', {}, el('button.btn.main', { onclick: () => signIn(item.code.slice(7)) }, `Sign in to ${NAMES[item.code.slice(7)]}`), inProject ? null : el('button.btn', { onclick: retry }, 'Send again')) : item.code === 'missing-claude' ? el('div.go', {}, el('button.btn.main', { onclick: () => { getClaude(); showUsage(); } }, 'Get Claude')) : null);
+  if (item.kind === 'blocked') return drawBlocked(item);
   if (item.kind === 'note') return el('p.note', {}, item.text);
   if (item.kind === 'ask') return item.ask === 'question' ? drawQuestion(item) : drawPermission(item, c);
   if (item.kind === 'thinking') return el('p', {}, item.text);
@@ -368,7 +369,7 @@ async function open(id) {
   api.call('setting', 'last', { chat: id }); show();
   if (S.chats.get(id)?.linked && can('chats', 'use') && await api.call('sync', id).catch(() => false) && S.cur === id) { S.items = await call('items', id); drawLog(); toEnd(); } // written to in the other app meanwhile
 }
-function show() { const from = S.shownKey; S.shownKey = S.cur || S.proj; drawList(); drawHead(); drawUsage(); drawLog(); drawDock(); drawPanes(); toEnd(); if (from && from !== S.shownKey) enter($('scroll')); }
+function show() { const from = S.shownKey; S.shownKey = S.cur || S.proj; drawList(); drawHead(); drawUsage(); drawLog(); drawDock(); drawBoard(); drawPanes(); toEnd(); if (from && from !== S.shownKey) enter($('scroll')); }
 // --- motion: short, eased, never in the way; none when the system is set to reduce animations ---
 const calm = matchMedia('(prefers-reduced-motion: reduce)'); const GLIDE = 'cubic-bezier(.32, .72, 0, 1)';
 function enter(n) { if (!calm.matches) n.animate([{ opacity: 0, translate: '0 8px' }, { opacity: 1, translate: '0 0' }], { duration: 300, easing: GLIDE }); }
@@ -397,10 +398,10 @@ async function create(projectId = null) {
 function event(e) {
   if (e.type === 'chat') {
     const before = S.chats.get(e.chat.id); S.chats.set(e.chat.id, e.chat); drawList(); drawAgents(); const mine = S.proj && (e.chat.projectId === S.proj || before?.projectId === S.proj); if (before?.busy && !e.chat.busy) changed(e.chat.id);
-    if (mine) { if (before && before.projectId !== e.chat.projectId) return openProject(S.proj); const s = atEnd(); if (before && before.title !== e.chat.title) for (const i of S.items) if (i.chatId === e.chat.id) redraw(i); drawHead(); drawProjectBar(); typing(); if (s) toEnd(); }
+    if (mine) { if (before && before.projectId !== e.chat.projectId) return openProject(S.proj); const s = atEnd(); if (before && before.title !== e.chat.title) for (const i of S.items) if (i.chatId === e.chat.id) redraw(i); drawHead(); drawProjectBar(); typing(); if (s) toEnd(); if (boardShown() && (!before || ['busy', 'waiting', 'title', 'archived'].some(k => before[k] !== e.chat[k]))) drawBoard(); }
     if (e.chat.id === S.cur) { if (serviceOf(before) !== serviceOf(e.chat)) drawUsage(); if (e.chat.unread && document.hasFocus()) call('update', S.cur, { unread: false }); drawHead(); drawBar(); if (['busy', 'waiting', 'choosing', 'mode'].some(k => before?.[k] !== e.chat[k])) { const s = atEnd(); if (before?.busy !== e.chat.busy) for (const i of S.items.filter(i => i.final).slice(-2)) redraw(i); typing(); if (s) toEnd(); } }
   } else if (e.type === 'removed') { S.chats.delete(e.id); S.drafts.delete(e.id); drawAgents(); if (S.cur === e.id) { S.cur = null; S.items = []; show(); } drawList(); if (S.proj) openProject(S.proj); }
-  else if (e.type === 'project') { S.projects.set(e.project.id, e.project); drawList(); if (S.proj === e.project.id) drawHead(); else if (chat()?.projectId === e.project.id) drawBar(); }
+  else if (e.type === 'project') { S.projects.set(e.project.id, e.project); drawList(); if (S.proj === e.project.id) { drawHead(); if (boardShown()) boardChanged(e.project.id); } else if (chat()?.projectId === e.project.id) drawBar(); }
   else if (e.type === 'project-removed') { S.projects.delete(e.id); if (S.proj === e.id) { S.proj = null; S.items = []; show(); } drawList(); }
   else if (e.type === 'item') { if (e.item.kind === 'tool' && !e.item.live) changed(e.chatId); if (e.chatId === S.cur) upsert(e.item); else if (S.proj && S.chats.get(e.chatId)?.projectId === S.proj && inFeed(e.item)) upsert({ ...e.item, chatId: e.chatId }); }
   else if (e.type === 'delta') { if (e.chatId === S.cur) delta(e.itemId, e.text); }
@@ -412,6 +413,7 @@ function event(e) {
   else if (e.type === 'agents') { learnAgents(e.list); drawColors(); drawUsage(); if (chat()) drawBar(); }
   else if (e.type === 'accounts') { S.accounts[e.provider] = e.list; refresh(e.provider); if (S.proj) drawHead(); }
   else if (e.type === 'groups') { S.groups = e.list; drawList(); }
+  else if (e.type === 'board') boardChanged(e.id);
   else if (e.type === 'window') windowState(e);
   else if (e.type === 'open') open(e.id);
   else if (e.type === 'quit') askQuit(e.chats);

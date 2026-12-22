@@ -54,7 +54,7 @@ class Claude {
     run.q = query({ prompt: feed(), options: {
       cwd: chat.cwd, additionalDirectories: this.hub.dirs?.(chat) || [], pathToClaudeCodeExecutable: this.program.exe, env: { ...this.env(), CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1' },
       ...(want.model ? { model: want.model } : {}), ...(want.effort ? { effort: want.effort } : {}), agents: HELPERS,
-      hooks: { PreToolUse: [{ matcher: 'Agent', hooks: [i => this.helper(chat, i)], timeout: 20 }] },
+      hooks: { PreToolUse: [{ hooks: [async i => this.blocked(chat, i)], timeout: 20 }, { matcher: 'Agent', hooks: [i => this.helper(chat, i)], timeout: 20 }] },
       ...(chat.session ? { resume: chat.session } : chat.forkFrom ? { resume: chat.forkFrom, forkSession: true } : {}),
       systemPrompt: { type: 'preset', preset: 'claude_code', append: instructions(chat) }, settingSources: ['user', 'project', 'local'],
       thinking: { type: 'adaptive', display: 'summarized' }, includePartialMessages: true,
@@ -65,6 +65,11 @@ class Claude {
       stderr: s => { run.stderr = ((run.stderr || '') + s).slice(-2000); },
     } });
     this.runs.set(chat.id, run); this.pump(chat, run); return run;
+  }
+  // The user's hard blocks. A hook decides before every step, also in full access and for Claude's own helper agents.
+  blocked(chat, i) {
+    const r = this.hub.keeper?.tool(chat, i.tool_name, i.tool_input); if (!r) return {};
+    return { hookSpecificOutput: { hookEventName: 'PreToolUse', ...(r.input ? { permissionDecision: 'allow', updatedInput: r.input } : { permissionDecision: 'deny', permissionDecisionReason: r.note }) } };
   }
   // Gives a general helper without a chosen model the one that fits its task.
   async helper(chat, i) {

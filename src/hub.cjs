@@ -1,7 +1,7 @@
 'use strict';
 // Owns every chat and project: metadata, transcripts, one turn at a time per chat, choosing the AI for each turn,
 // and delivery of messages between chats.
-const crypto = require('node:crypto'); const { EventEmitter } = require('node:events'); const path = require('node:path'); const { fold } = require('./platform.cjs');
+const crypto = require('node:crypto'); const { EventEmitter } = require('node:events'); const path = require('node:path'); const { fold } = require('./platform.cjs'); const { tidy } = require('./blocks.cjs');
 const uid = () => crypto.randomUUID();
 const far = new (require('node:async_hooks').AsyncLocalStorage)(); // set while another computer sends something: { name, ask: it may not change this computer without asking, over: it was shut out }
 const MAX_DEPTH = 16;       // longest back-and-forth between chats without the user writing anything
@@ -51,6 +51,7 @@ class Hub extends EventEmitter {
     const had = this.dirs(c).join('|');
     for (const k of ['title', 'ai', 'model', 'effort', 'mode', 'cwd', 'projectId', 'groupId', 'dirs', 'pinned', 'archived', 'unread']) if (k in patch) c[k] = patch[k];
     if ('title' in patch) c.autoTitle = false;
+    if ('projectId' in patch) this.state(id).renew = true; // the brief and the blocks of a project are part of the instructions
     if ('projectId' in patch) for (const h of this.chats) if (h.parent === id) h.projectId = c.projectId;
     if ('mode' in patch && c.provider) this.providers[c.provider].configure?.(c); if (had !== this.dirs(c).join('|')) this.redir(c);
     this.changed(c); return this.view(c);
@@ -66,9 +67,11 @@ class Hub extends EventEmitter {
   saveProject(p) { this.store.save(); this.emit('event', { type: 'project', project: p }); return p; }
   createProject(o) { const p = { id: uid().slice(0, 8), name: o.name, cwd: o.cwd, createdAt: Date.now() }; this.projects.push(p); return this.saveProject(p); }
   updateProject(id, patch) { const p = this.project(id); if ('dirs' in patch) patch = { ...patch, dirs: folders(patch.dirs) }; for (const k of ['name', 'cwd', 'collapsed', 'accounts', 'brief', 'dirs', 'pinned']) if (k in patch) p[k] = patch[k]; if ('dirs' in patch) for (const c of this.chats) if (c.projectId === id) this.redir(c); return this.saveProject(p); }
+  // The user's hard blocks (see blocks.cjs). Chats learn about them with their next message; checks use the new list at once.
+  setBlocks(id, list) { const p = this.project(id); p.blocks = tidy(list, p.cwd); for (const c of this.chats) if (c.projectId === id) this.state(c.id).renew = true; return this.saveProject(p); }
   removeProject(id) { // the chats stay, as ordinary chats
     this.project(id); for (const c of this.chats) if (c.projectId === id) { c.projectId = null; if (c.role) this.setRole(c, null); else this.redir(c); this.changed(c); }
-    this.store.data.projects = this.projects.filter(p => p.id !== id); this.store.save(); this.emit('closed', id); this.emit('event', { type: 'project-removed', id });
+    this.store.data.projects = this.projects.filter(p => p.id !== id); this.store.save(); this.keeper?.forget(id); this.emit('closed', id); this.emit('event', { type: 'project-removed', id });
   }
   setRole(c, role) { c.role = role; if (c.provider) this.providers[c.provider].configure?.(c, true); } // the instructions change with it
   setManager(pid, on, defaults = {}) {
@@ -78,7 +81,7 @@ class Hub extends EventEmitter {
     return now ? this.view(now) : null;
   }
   // The group view: what the user wrote, what each chat answered, what chats sent each other, and open questions.
-  inFeed(i) { return !i.old && (['user', 'sent', 'ask', 'error'].includes(i.kind) || (i.kind === 'assistant' && i.final)); }
+  inFeed(i) { return !i.old && (['user', 'sent', 'ask', 'error', 'blocked'].includes(i.kind) || (i.kind === 'assistant' && i.final)); }
   feed(pid) { this.project(pid); return this.chats.filter(c => c.projectId === pid).flatMap(c => this.items(c.id).filter(i => this.inFeed(i)).map(i => ({ ...i, chatId: c.id }))).sort((a, b) => a.at - b.at).slice(-400); }
   about(c) { const l = this.items(c.id); const say = k => l.filter(i => i.kind === k && i.text); return `first asked: ${oneLine(say('user')[0]?.text, 160) || 'nothing yet'}; last answer: ${oneLine(say('assistant').at(-1)?.text, 160) || 'none'}`; }
   // to: a chat id, or null to let the cheapest model decide. Returns the chat that got it.
@@ -180,10 +183,12 @@ class Hub extends EventEmitter {
     let error = null; s.choosing = !c.model; this.changed(c);
     try {
       await this.ready?.get(c.id); // its folder is still being set up or put back
+      if (this.providers[c.provider] && s.renew) { s.renew = false; await this.providers[c.provider].configure?.(c, true); }
+      await this.keeper?.before(c); // protected files, to compare afterwards
       await this.route(c, job); s.choosing = false; this.changed(c);
       if (!s.turn.stopped) await (job.action === 'compact' ? this.providers[c.provider].compact(c, job) : this.providers[c.provider].turn(c, job));
     } catch (e) { error = e; }
-    s.choosing = false; if (!this.chats.includes(c)) return; // deleted while running
+    s.choosing = false; await this.keeper?.after(c).catch(() => {}); if (!this.chats.includes(c)) return; // deleted while running
     for (const i of this.items(c.id)) if (i.live) this.put(c.id, { ...i, live: false, ...(i.status === 'running' ? { status: 'stopped' } : {}) });
     for (const a of [...s.asks.values()]) a.settle(null);
     if (error && !s.turn.stopped && c.provider) {
