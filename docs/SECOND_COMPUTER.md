@@ -66,6 +66,7 @@ Use a throwaway project folder with a few small files, not real work. Note for e
 | 1 | Pair, close Uniroof on one side, open it again | Connected again by itself, no new code |
 | 2 | First computer: Usage, Computers, **Chats** | The chats of this computer in a window of their own; a message sent there is answered with this computer's sign-in |
 | 3 | First computer: **Screen**, at each level | Picture is smooth; mouse and keys only with full control; right place with two screens or with display scaling |
+| 3b | While controlling: copy text, formatted text and a picture on each computer and paste on the other. Turn **Clipboard** off and try again. At "Look only" there is no Clipboard button | Pastes both ways within about a second; nothing crosses when it is off |
 | 4 | Stop on this computer, then Allow again | Everything ends at once and stays out until allowed |
 | 5 | First computer: project menu, **Computers…**, add this one, write what each is for ("3D models" there, "animation" here) | Shows Connected |
 | 6 | Ask the project manager for two pieces of work, one of each kind | Each goes to the computer that fits; the files it needs arrive here; the result appears in the project folder there |

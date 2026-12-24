@@ -72,9 +72,9 @@ Or set each part yourself under Custom.
 From the computer you work on, a paired computer that runs Uniroof gets two buttons under Usage, Computers:
 
 - **Chats** opens that computer's chats in a window of their own. They keep running there, with its files and its sign-ins.
-- **Screen** shows its screen, and with full control you use its mouse and keyboard.
+- **Screen** shows its screen, and with full control you use its mouse and keyboard. While you control it, both share one clipboard: text and pictures copied on one can be pasted on the other. **Clipboard** in that window turns this off. What was copied there before is not sent, and neither is what a password manager marks as private. Copied files are not shared.
 
-The terminal version has no Chats, and its Screen is slower: single pictures, one after another.
+The terminal version has no Chats and no shared clipboard, and its Screen is slower: single pictures, one after another.
 
 A Mac asks its owner before it shows its screen or lets another computer use the mouse and keys. Switch Uniroof on there under System Settings, Privacy & Security, in Screen & System Audio Recording and in Accessibility. After you build a new copy, macOS may ask again. On Linux, others can see the screen but not use it.
 

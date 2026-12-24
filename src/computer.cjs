@@ -258,7 +258,7 @@ class Host {
     const team = kind === 'team'; can(kind === 'screen' ? kind : 'chats', kind === 'screen' ? 'see' : team ? 'use' : 'read'); const hook = kind !== 'screen' ? this.hooks.chats : this.hooks.screen || pictures; if (!hook) throw fail(404, 'Only commands, files and the screen can be used there: its chats need Uniroof itself.');
     if ([...this.views].filter(v => v.guest === guest.id && !v.peek && v.kind !== 'team').length >= 6) throw fail(429, 'Too many windows are open on that computer already.'); if (team) for (const v of [...this.views]) if (v.guest === guest.id && v.kind === 'team') v.pipe.close(); // the newest one counts
     q.socket.setNoDelay(true); r.writeHead(200, { 'content-type': 'application/octet-stream' }); r.flushHeaders();
-    const pipe = new Pipe(q, r, 8e6); const v = { guest: guest.id, name: guest.name, kind: kind === 'screen' && may.screen === 'use' ? 'control' : kind, pipe }; this.views.add(v); pipe.on('close', () => { this.views.delete(v); this.told({ type: 'views' }); }); this.told({ type: 'views', name: guest.name, opened: team ? undefined : v.kind });
+    const pipe = new Pipe(q, r, kind === 'screen' && may.screen === 'use' ? 45e6 : 8e6); const v = { guest: guest.id, name: guest.name, kind: kind === 'screen' && may.screen === 'use' ? 'control' : kind, pipe }; this.views.add(v); pipe.on('close', () => { this.views.delete(v); this.told({ type: 'views' }); }); this.told({ type: 'views', name: guest.name, opened: team ? undefined : v.kind });
     Promise.resolve(hook({ pipe, guest, may, host: this, team })).catch(e => { pipe.say({ error: e.message }); setTimeout(() => pipe.close(), 300); });
   }
 }

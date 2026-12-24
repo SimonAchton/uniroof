@@ -1,6 +1,6 @@
 'use strict';
 // Windows onto another of the user's computers: its chats in the same window as one's own, and its screen.
-const { BrowserWindow, dialog, protocol, screen } = require('electron'); const path = require('node:path'); const fs = require('node:fs'); const { EVENTS } = require('./remote-chats.cjs');
+const { BrowserWindow, dialog, protocol, screen } = require('electron'); const path = require('node:path'); const fs = require('node:fs'); const clips = require('./clip.cjs'); const { EVENTS } = require('./remote-chats.cjs');
 const UI = path.join(__dirname, '..', 'ui'); const PRELOAD = path.join(__dirname, 'preload.cjs'); const LOST = 'The connection to that computer was lost.';
 protocol.registerSchemesAsPrivileged([{ scheme: 'uniroof-far', privileges: { standard: true, secure: true } }]); // pictures of chats there
 
@@ -50,11 +50,13 @@ class Far {
 
   async screen(id) {
     const c = this.computers.get(id); const key = 'screen ' + id; if (this.front(key)) return; const w = new BrowserWindow({ ...this.size(1280, 780), minWidth: 480, minHeight: 320, title: c.name, autoHideMenuBar: true, icon: this.icon, backgroundColor: '#000000', webPreferences: { preload: PRELOAD, contextIsolation: true, sandbox: true, backgroundThrottling: false } });
-    const v = { w }; this.open.set(key, v); w.on('closed', () => this.open.delete(key)); this.dress(w); w.setMenu(null);
-    this.handle(w, (name, [m]) => { if (name === 'again') return v.again(); if (name === 'input' && m && typeof m === 'object') return v.pipe?.say(m); throw new Error('Not allowed.'); });
+    const v = { w }; this.open.set(key, v); w.on('closed', () => { clip.set(false); this.open.delete(key); }); this.dress(w);
+    const clip = new clips.Clip({ board: clips.board(), say: m => v.pipe?.say(m), note: text => { if (!w.isDestroyed()) w.webContents.send('event', { type: 'note', text }); }, ms: 0 }); w.on('focus', () => clip.look()); // what is copied here goes there when this window is used again, not while one works elsewhere
+    const both = on => { v.pipe?.say({ clipboard: !!on }); clip.set(on && v.pipe, 'before'); }; v.lost = () => clip.set(false); w.setMenu(null);
+    this.handle(w, (name, [m]) => { if (name === 'again') return v.again(); if (name === 'input' && m && typeof m === 'object' && 'clipboard' in m) return both(m.clipboard); if (name === 'input' && m && typeof m === 'object' && !m.clip) return v.pipe?.say(m); throw new Error('Not allowed.'); });
     w.webContents.session.setPermissionRequestHandler((x, p, cb) => cb(p === 'clipboard-sanitized-write' || p === 'fullscreen' || p === 'keyboardLock')); w.webContents.on('before-input-event', (e, i) => { if (i.alt && i.key === 'F4') e.preventDefault(); }); // goes to the other computer; this window has its own close button
-    v.message = (m, send) => { if (m.note) send({ type: 'note', text: m.note }); }; v.bytes = (b, send) => send({ type: 'picture', data: b });
-    await w.loadFile(path.join(UI, 'screen.html')); await this.hold(v, id, 'screen', (h, first, send) => send({ type: 'hello', name: this.computers.get(id).name, control: !!h.control, screens: h.screens || [], on: h.on }));
+    v.message = (m, send) => { if (m.clip) clip.take(m.clip); if (m.note) send({ type: 'note', text: m.note }); }; v.bytes = (b, send) => send({ type: 'picture', data: b });
+    await w.loadFile(path.join(UI, 'screen.html')); await this.hold(v, id, 'screen', (h, first, send) => send({ type: 'hello', name: this.computers.get(id).name, control: !!h.control, clip: !!h.clip, screens: h.screens || [], on: h.on }));
   }
 }
 module.exports = { Far };
