@@ -29,7 +29,8 @@ function resets(t) {
 }
 // --- several accounts per AI ----------------------------------------------------------------------------------------
 const accs = p => S.accounts[p] || []; const many = p => accs(p).length > 1; const inUse = p => accs(p).find(a => a.active)?.id || 'main';
-const accFor = (p, c) => { const pin = S.projects.get(c?.projectId)?.accounts?.[p]; return accs(p).some(a => a.id === pin) ? pin : inUse(p); };
+const accPin = (p, c) => [c?.pins?.[p], c?.parent && S.chats.get(c.parent)?.pins?.[p]].find(id => accs(p).some(a => a.id === id)); const projPin = (p, c) => { const pin = S.projects.get(c?.projectId)?.accounts?.[p]; return accs(p).some(a => a.id === pin) ? pin : null; };
+const accFor = (p, c) => accPin(p, c) || projPin(p, c) || inUse(p); // the chat's own, then the project's, then the one for the whole app
 const accName = (p, id) => { const n = accs(p).findIndex(a => a.id === id); return accs(p)[n]?.name || S.looks[p][id]?.email || `Account ${n + 1}`; };
 function lookAll(p) { // the ones not in use, at most once a minute
   if (many(p)) for (const a of accs(p)) { const l = S.looks[p][a.id] ||= {}; if (a.active || Date.now() - (l.at || 0) < 60e3) continue; l.at = Date.now(); api.call('account', p, a.id).then(s => { S.looks[p][a.id] = { ...l, ...s, usage: s.usage || l.usage }; drawUsage(); }).catch(() => {}); }
@@ -39,15 +40,33 @@ function addAccount(p) {
     S.adding[p] = true; showUsage(); try { await api.call('addAccount', p); toast(`Added. ${NAMES[p]} now uses this account.`); } catch (e) { if (S.adding[p]) toast(e.message); } S.adding[p] = false; await refresh(p);
   });
 }
+// One account for the whole app. Chats and projects that have their own are asked about; a chat that is working finishes its answer first.
+function switchAccount(p, id) {
+  const chats = [...S.chats.values()].filter(c => accPin(p, c) && c.pins?.[p] && c.pins[p] !== id); const pros = [...S.projects.values()].filter(j => accs(p).some(a => a.id === j.accounts?.[p]) && j.accounts[p] !== id); const name = accName(p, id);
+  const go = async all => { const stuck = await call('useAccount', p, id, all); const n = [...S.chats.values()].filter(c => c.busy && c.provider === p && accFor(p, c) === id).length; if (stuck?.length) return askGoOn(p, name, stuck); toast(`${NAMES[p]} now uses ${name}.` + (n ? ` ${n === 1 ? 'The chat that is working finishes its answer first.' : `${n} chats that are working finish their answers first.`}` : '')); };
+  if (!chats.length && !pros.length) return go(false);
+  const own = [...pros.map(j => j.name + ' (project)'), ...chats.map(c => c.title)];
+  const d = sheet(el('dialog.card', { id: 'move-all' }, el('h3', {}, `Move everything to ${name}?`), el('p', {}, 'These have an account of their own:'), el('ul.still', {}, ...own.slice(0, 5).map(t => el('li', {}, el('span', {}, t))), own.length > 5 ? el('li', {}, el('span', {}, `and ${own.length - 5} more`)) : null),
+    el('div.go', {}, el('button.btn.main', { type: 'button', autofocus: true, onclick: () => { d.close(); go(true); } }, 'Move all'), el('button.btn', { type: 'button', onclick: () => { d.close(); go(false); } }, 'Keep these'), el('button.btn', { type: 'button', onclick: () => d.close() }, 'Cancel'))));
+}
+function askGoOn(p, name, ids) {
+  const l = ids.map(id => S.chats.get(id)).filter(Boolean); if (!l.length) return; const one = l.length === 1;
+  const d = sheet(el('dialog.card', { id: 'go-on' }, el('h3', {}, one ? 'Let this chat go on?' : `Let these ${l.length} chats go on?`), el('p', {}, `${one ? 'It' : 'They'} stopped because the other ${NAMES[p]} account had reached its limit or was signed out. ${name} can take over where ${one ? 'it' : 'they'} stopped.`), el('ul.still', {}, ...l.slice(0, 5).map(c => el('li', {}, dot(c), el('span', {}, c.title))), l.length > 5 ? el('li', {}, el('span', {}, `and ${l.length - 5} more`)) : null),
+    el('div.go', {}, el('button.btn.main', { type: 'button', autofocus: true, onclick: () => { d.close(); call('goOn', ids); } }, 'Go on'), el('button.btn', { type: 'button', onclick: () => d.close() }, 'Not now'))));
+}
+function chatAccount(at, p, c) {
+  const pin = accPin(p, c); const set = id => { const pins = { ...c.pins }; if (id) pins[p] = id; else delete pins[p]; call('update', c.id, { pins }); };
+  menu(at, [{ head: `${NAMES[p]} account for this chat` }, { name: projPin(p, c) ? 'Same as the project' : 'Same as everywhere', note: accName(p, projPin(p, c) || inUse(p)), on: !pin, run: () => set(null) }, ...accs(p).map(a => ({ name: accName(p, a.id), on: a.id === pin, run: () => set(a.id) }))]);
+}
 function accountMenu(e, p, a) {
   const name = accName(p, a.id); const out = S.looks[p][a.id]?.signedIn === false;
-  menu(e.currentTarget, [a.active ? null : { name: 'Use this account', run: () => call('useAccount', p, a.id) }, out ? { name: 'Sign in', run: async () => { signInOpens(p); try { await call('signIn', p, a.id); S.looks[p][a.id].at = 0; await refresh(p); lookAll(p); } catch { /* shown already */ } } } : null,
+  menu(e.currentTarget, [a.active ? null : { name: 'Use for all chats', run: () => switchAccount(p, a.id) }, out ? { name: 'Sign in', run: async () => { signInOpens(p); try { await call('signIn', p, a.id); S.looks[p][a.id].at = 0; await refresh(p); lookAll(p); } catch { /* shown already */ } } } : null,
     { name: 'Rename', run: () => dialogBox('Rename account', 'Only used here, for example Work or Private.', name, 'Rename', v => call('nameAccount', p, a.id, v)) },
     a.id === 'main' ? null : { name: 'Remove…', bad: true, run: () => dialogBox(`Remove "${name}"?`, 'This signs the account out of Uniroof. The subscription itself and your chats stay.', null, 'Remove account', () => call('removeAccount', p, a.id)) }]);
 }
 function chooser(p) {
   if (!many(p)) return null; const state = a => { const l = S.looks[p][a.id]; const w = (l?.usage?.windows || []).filter(x => !x.scoped); return !l || l.signedIn === undefined ? 'Checking…' : !l.signedIn ? 'Signed out' : w.length ? w.map(x => `${x.name.replace(/ limit$/, '')} ${nowUsed(x)}%`).join(' · ') : 'Signed in'; };
-  return el('div.accs', { role: 'radiogroup', 'aria-label': `${NAMES[p]} account` }, ...accs(p).map(a => el('div', {}, el('button', { role: 'radio', 'aria-checked': String(a.active), onclick: () => a.active || call('useAccount', p, a.id) }, el('span', {}, el('b', {}, accName(p, a.id)), el('small', {}, state(a))), a.active ? icon('check') : null), iconBtn('ellipsis', `Options for ${accName(p, a.id)}`, e => accountMenu(e, p, a)))));
+  return el('div.accs', { role: 'radiogroup', 'aria-label': `${NAMES[p]} account` }, ...accs(p).map(a => el('div', {}, el('button', { role: 'radio', 'aria-checked': String(a.active), title: 'Use for all chats', onclick: () => switchAccount(p, a.id) }, el('span', {}, el('b', {}, accName(p, a.id)), el('small', {}, state(a))), a.active ? icon('check') : null), iconBtn('ellipsis', `Options for ${accName(p, a.id)}`, e => accountMenu(e, p, a)))));
 }
 const adder = p => S.adding[p] ? el('div.adding', {}, el('p', {}, ownWindow(p) ? 'Waiting for the sign-in in Claude’s window.' : 'Waiting for your browser sign-in.'), el('button.btn', { onclick: () => { S.adding[p] = false; call('cancelSignIn', p); showUsage(); } }, 'Cancel')) : el('button.add', { onclick: () => addAccount(p) }, icon('plus'), 'Add account');
 

@@ -21,7 +21,7 @@ async function find(root, q) { // for "@": file names containing the letters typ
   const l = q.toLowerCase().replace(/\//g, path.sep); const score = p => { const b = path.basename(p).toLowerCase(); return b.startsWith(l) ? 0 : b.includes(l) ? 1 : p.toLowerCase().includes(l) ? 2 : 9; };
   return c.out.map(p => [score(p), p]).filter(x => x[0] < 9).sort((a, b) => a[0] - b[0] || a[1].length - b[1].length).slice(0, 8).map(x => x[1]);
 }
-const git = (cwd, args, timeout = 15000) => new Promise((ok, bad) => execFile('git', ['-c', 'core.fsmonitor=false', '-c', 'core.quotepath=false', ...args], { cwd, windowsHide: true, timeout, maxBuffer: 30e6, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } }, (e, out) => e ? bad(e) : ok(out)));
+const git = (cwd, args, timeout = 60000) => new Promise((ok, bad) => execFile('git', ['-c', 'core.fsmonitor=false', '-c', 'core.quotepath=false', ...args], { cwd, windowsHide: true, timeout, maxBuffer: 30e6, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } }, (e, out) => e ? bad(e) : ok(out)));
 // A second working folder of the same git project on its own branch, so two chats never write over each other.
 async function separate(cwd, base, id) {
   let root, sub; try { root = (await git(cwd, ['rev-parse', '--show-toplevel'])).trim(); sub = (await git(cwd, ['rev-parse', '--show-prefix'])).trim(); await git(cwd, ['rev-parse', '--verify', 'HEAD']); } catch { throw new Error('This needs a git folder with at least one commit.'); }
@@ -30,14 +30,15 @@ async function separate(cwd, base, id) {
   return { cwd: path.join(to, sub), branch };
 }
 async function changes(cwd) {
-  let branch; try { await git(cwd, ['rev-parse', '--is-inside-work-tree']); branch = (await git(cwd, ['branch', '--show-current'])).trim(); } catch { return { git: false, files: [] }; }
-  const head = await git(cwd, ['rev-parse', '--verify', 'HEAD']).then(() => true, () => false); const files = [];
+  const asked = [git(cwd, ['branch', '--show-current']), git(cwd, ['rev-parse', '--verify', 'HEAD']).then(() => true, () => false), git(cwd, ['ls-files', '--others', '--exclude-standard', '-z', '--', '.'])]; asked.forEach(p => p.catch(() => {})); // side by side: on a busy computer every start of git takes a second
+  let branch; try { await git(cwd, ['rev-parse', '--is-inside-work-tree']); branch = (await asked[0]).trim(); } catch { return { git: false, files: [] }; }
+  const head = await asked[1]; const files = [];
   const raw = await git(cwd, ['diff', ...(head ? ['HEAD'] : ['--cached']), '--no-color', '--no-ext-diff', '--no-textconv', '--relative', '--', '.']);
   for (const part of raw.split(/^(?=diff --git )/m).filter(Boolean)) {
     const name = (part.match(/^\+\+\+ b\/(.+)$/m) || part.match(/^--- a\/(.+)$/m) || part.match(/^diff --git a\/(.+?) b\//m) || [])[1]?.trim() || '?'; const at = part.search(/^@@/m); const body = at < 0 ? '' : part.slice(at);
     files.push({ path: name, state: /^new file/m.test(part) ? 'new' : /^deleted file/m.test(part) ? 'deleted' : 'changed', add: (body.match(/^\+/gm) || []).length, del: (body.match(/^-/gm) || []).length, diff: body.slice(0, 200000), binary: at < 0 });
   }
-  const fresh = (await git(cwd, ['ls-files', '--others', '--exclude-standard', '-z', '--', '.'])).split('\0').filter(Boolean); const more = Math.max(0, fresh.length - 200);
+  const fresh = (await asked[2]).split('\0').filter(Boolean); const more = Math.max(0, fresh.length - 200);
   for (const f of fresh.slice(0, 200)) { const r = await read(cwd, f).catch(() => null); const l = r?.text ? r.text.replace(/\n$/, '').split(/\r?\n/) : null; files.push({ path: f, state: 'new', add: l?.length || 0, del: 0, binary: !l, diff: l ? `@@ -0,0 +1,${l.length} @@\n` + l.slice(0, 2000).map(x => '+' + x).join('\n') : '' }); }
   return { git: true, branch, files: files.sort((a, b) => a.path.localeCompare(b.path)), more };
 }

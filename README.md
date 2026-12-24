@@ -6,6 +6,8 @@ A desktop app for Windows, macOS and Linux that puts Claude, GPT and other codin
 - Each message goes to the model that fits it best, or costs least: quick questions to small models, hard work to the strongest ones. See [docs/MODEL_ROUTING.md](docs/MODEL_ROUTING.md).
 - Projects: a group view of several chats, with an optional project manager chat that hands out the work.
 - You can bring in chats you already have in Claude Code and Codex, with their whole history and pictures, also what came before they were compacted.
+- Ask a project's chat to import the other active chats of that project. A coordinator chat you already have can become the project manager.
+- Chats can run the app for you: ask one to set up a project, sort or create chats, or change models, access, accounts and settings. It asks you before it deletes something or gives a chat more access. Signing in stays with you.
 - Chats can link to each other, and a project manager shows which of its chats wait for you.
 - Pictures show in the conversation: yours, the ones an AI makes or looks at, and screenshots from its tools.
 - A warning before you change the model in the middle of a chat, because the new one has to read the conversation again.
@@ -18,7 +20,8 @@ A desktop app for Windows, macOS and Linux that puts Claude, GPT and other codin
 - A map of the project, so that chats go straight to the right file. A small model can write the first version, and lines that point to files that no longer exist are marked.
 - Blocks: files and folders no chat in a project may change or read, and commands none may run, in every access mode. A program that a chat starts can get around the first check. Such a change is found after the answer, and you can put the file back.
 - Separate git copies, so chats do not write over each other. Setup and cleanup commands come only from the app's own settings, and removing work that exists nowhere else asks twice.
-- Usage for both subscriptions, several sign-ins per AI, a context meter for each chat, and a count of running agents.
+- Several accounts per AI. Switch the whole app to another one while chats are working: each finishes its answer and goes on with the new account. A chat or project can also have its own.
+- Usage for both subscriptions, a context meter for each chat, and a count of running agents.
 - A browser pane, a terminal and a file view, in light and dark.
 - Other coding agents as chats: Gemini, Antigravity, GitHub Copilot, Cursor, Qwen, Goose, OpenCode and any other agent that speaks the [Agent Client Protocol](https://agentclientprotocol.com). Turn them on under the model menu, "Coding agents…".
 
@@ -50,6 +53,10 @@ On the other computer:
   On a Mac, choose Allow if it asks about incoming connections. Screen pictures also need Screen Recording switched on for the terminal in System Settings.
 
 It shows a code. On the computer you work from, open Usage, Computers, press Pair and type the code. Then ask a chat, for example: "Copy the build to my Mac and test it on both computers for two minutes."
+
+One project can also run on several computers. Open the project's menu, Computers…, add the paired one and write what each is for, such as "3D models" here and "animation" there. The project manager starts chats on the computer that fits. The files a task needs are copied there, and changed files come back.
+
+To have an agent on the other computer set it up and test it with you, give it [docs/SECOND_COMPUTER.md](docs/SECOND_COMPUTER.md).
 
 On the computer that is used, you choose for each paired computer what it may do there:
 
@@ -111,6 +118,10 @@ The Linux version has not been tried on a real Linux computer yet.
 ## Tests
 
 `bash test/all.sh <output folder>` runs the logic, window and program tests side by side. Some tests send short real messages to both AIs.
+
+## Planned
+
+See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Licence
 

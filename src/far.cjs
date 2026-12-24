@@ -28,9 +28,9 @@ class Far {
   }
   size(w, h) { const { workArea: a } = screen.getPrimaryDisplay(); return { width: Math.min(w, a.width - 60), height: Math.min(h, a.height - 60) }; }
 
-  async chats(id) {
-    const c = this.computers.get(id); const key = 'chats ' + id; if (this.front(key)) return; const w = new BrowserWindow({ ...this.size(1200, 820), minWidth: 720, minHeight: 480, title: `${c.name} – Uniroof`, autoHideMenuBar: true, show: false, ...this.looks(), webPreferences: { preload: PRELOAD, contextIsolation: true, sandbox: true, spellcheck: false } });
-    const v = { w, hello: null }; this.open.set(key, v); w.on('closed', () => this.open.delete(key)); let seq = 0; const calls = new Map(); const sent = new Map(); const mine = {}; // mine: what this window remembers by itself
+  async chats(id, chat) { // chat: opens at this one
+    const c = this.computers.get(id); const key = 'chats ' + id; if (this.front(key)) { if (chat) this.open.get(key).w.webContents.send('event', { type: 'open', id: chat }); return; } const w = new BrowserWindow({ ...this.size(1200, 820), minWidth: 720, minHeight: 480, title: `${c.name} – Uniroof`, autoHideMenuBar: true, show: false, ...this.looks(), webPreferences: { preload: PRELOAD, contextIsolation: true, sandbox: true, spellcheck: false } });
+    const v = { w, hello: null }; this.open.set(key, v); w.on('closed', () => this.open.delete(key)); let seq = 0; const calls = new Map(); const sent = new Map(); const mine = chat ? { last: { chat } } : {}; // mine: what this window remembers by itself
     const far = (name, ...args) => new Promise((ok, bad) => { if (!v.pipe || !v.hello) return bad(new Error(LOST)); const n = ++seq; calls.set(n, { ok, bad }); v.pipe.say({ id: n, name, args }); });
     const upload = async l => { const out = []; for (const f of l || []) { if (f.there) { out.push({ path: f.path, name: f.name }); continue; } if (!sent.has(f.path)) { const s = fs.statSync(f.path); if (!s.isFile()) throw new Error(`${f.name} is a folder. Only files can be attached here.`); if (s.size > 200e6) throw new Error(`${f.name} is larger than 200 MB.`); const r = await this.computers.link(this.computers.get(id)).request('POST', '/attach?name=' + encodeURIComponent(f.name || path.basename(f.path)), undefined, { stream: fs.createReadStream(f.path), ms: 120000 }); sent.set(f.path, r.path); } out.push({ path: sent.get(f.path), name: f.name }); } return out; };
     const none = { list: [], host: { guests: [], running: [], addresses: [], views: [], asking: [] } }; const { act, state, saveImage, setting } = this.local;

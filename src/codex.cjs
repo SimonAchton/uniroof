@@ -261,9 +261,9 @@ class Codex {
     finally { clearTimeout(timer); this.quicks.delete(id); this.raw('thread/unsubscribe', { threadId: id }).catch(() => {}); }
   }
   async changedAt(chat) { return (await this.call('thread/read', { threadId: chat.session, includeTurns: false })).thread.updatedAt * 1000; }
-  async history(limit) {
+  async history(limit) { // the first page brings Codex's own list up to date by reading its files; doing that for every page takes ten seconds each
     const out = []; let cursor = null;
-    do { const r = await this.call('thread/list', { limit: Math.min(100, limit - out.length), cursor, sortKey: 'updated_at' }); out.push(...r.data); cursor = r.nextCursor; } while (cursor && out.length < limit);
+    do { const r = await this.call('thread/list', { limit: Math.min(100, limit - out.length), cursor, sortKey: 'updated_at', ...(cursor ? { useStateDbOnly: true } : {}) }); out.push(...r.data); cursor = r.nextCursor; } while (cursor && out.length < limit);
     return out.map(t => ({ provider: 'gpt', id: t.id, title: t.name || t.preview.replace(/\s+/g, ' ').slice(0, 80) || 'Untitled', cwd: t.cwd, updatedAt: t.updatedAt * 1000 }));
   }
   async readHistory(h, look) {

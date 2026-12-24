@@ -11,7 +11,8 @@ function real(p) { let rest = []; for (let at = p; ; at = path.dirname(at)) { tr
 
 // --- the list the user keeps ----------------------------------------------------------------------------------
 // { id, kind: 'place', place, access: 'read' | 'none' } or { id, kind: 'command', command }. Places inside the project are kept relative to it.
-function tidy(list, cwd) {
+// keep: a place that is closed stays closed when it is given again with less (for lists that do not come from the user)
+function tidy(list, cwd, keep) {
   const out = [];
   for (const b of Array.isArray(list) ? list : []) {
     const id = /^\w{1,16}$/.test(b?.id || '') ? b.id : uid();
@@ -23,7 +24,7 @@ function tidy(list, cwd) {
       const text = String(b.place || '').trim().replace(/^["']|["']$/g, ''); if (!text) throw new Error('Choose the file or folder to block.'); if (/[*?]/.test(text)) throw new Error('Choose one file or folder. Patterns with * are not possible here.');
       const abs = path.resolve(cwd, text); if (within(cwd, abs)) throw new Error('That would block the whole project folder. Choose something inside it.');
       const place = within(abs, cwd) ? slash(path.relative(cwd, abs)) : abs; const access = b.access === 'none' ? 'none' : 'read';
-      const same = out.find(x => x.kind === 'place' && fold(x.place) === fold(place)); if (same) same.access = access; else out.push({ id, kind: 'place', place, access });
+      const same = out.find(x => x.kind === 'place' && fold(x.place) === fold(place)); if (same) same.access = keep && same.access === 'none' ? 'none' : access; else out.push({ id, kind: 'place', place, access });
     }
   }
   return out;

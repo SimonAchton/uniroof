@@ -69,8 +69,8 @@ class Router {
     const u = this.usage[this.key(p, chat)]; if (!u) return 0;
     return Math.max(0, ...u.windows.filter(w => !w.scoped).map(usage.now));
   }
-  hitLimit(p, chat) {
-    const k = this.key(p, chat); const at = Math.max(0, ...(this.usage[k]?.windows || []).filter(w => w.used >= 99).map(w => w.resetsAt || 0));
+  hitLimit(p, chat, account) { // account: the one that was in use, when the chat has another by now
+    const k = account ? (account === 'main' ? p : `${p}:${account}`) : this.key(p, chat); const at = Math.max(0, ...(this.usage[k]?.windows || []).filter(w => w.used >= 99).map(w => w.resetsAt || 0));
     this.limited[k] = Math.max(at, Date.now() + 10 * 60e3);
   }
   open(p, chat) { return !(this.limited[this.key(p, chat)] > Date.now()); }

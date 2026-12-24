@@ -15,12 +15,19 @@ function drawProjectHead() {
   $('head').className = 'any'; $('head').replaceChildren(...some([
     el('h1', { title: p.name }, p.name), el('span.where', { title: p.cwd }, '\u200e' + p.cwd),
     el('span.grow'), boardTabs(p), busy && can('chats', 'use') ? el('button.btn', { onclick: () => call('stopProject', p.id) }, 'Stop all') : null, can('chats', 'full') ? el('button.btn.addchats', { onclick: () => addChats(p) }, 'Add chats') : null, can('chats', 'use') ? iconBtn('ellipsis', 'Project options', e => projectMenu(e, p)) : null]));
-  $('members').replaceChildren(...all.map(c => el('button', { onclick: () => open(c.id), title: [`Open ${c.title}`, STATES[stateOf(c)]].filter(Boolean).join(' · ') }, dot(c), c.title)),
-    !can('chats', 'full') ? '' : el('label.switch', { title: 'A chat that splits up your requests, hands the parts to the other chats and helpers, and reports back to you.' }, 'Project manager', el('input', { type: 'checkbox', role: 'switch', checked: !!boss, onchange: () => call('setManager', p.id, !boss) })));
+  $('members').replaceChildren(...all.map(c => el('button', { onclick: () => open(c.id), title: [`Open ${c.title}`, STATES[stateOf(c)]].filter(Boolean).join(' · ') }, dot(c), c.title)), ...teamChats(p.id).map(teamMember),
+    !can('chats', 'full') ? '' : el('label.switch', { title: 'A chat that splits up your requests, hands the parts to the other chats and helpers, and reports back to you.' }, 'Project manager', el('input', { type: 'checkbox', role: 'switch', checked: !!boss, onchange: e => { if (boss) return call('setManager', p.id, false); if (!all.length) return call('setManager', p.id, true); e.target.checked = false; pickManager(e.target.closest('label'), p); } })));
 }
+// Who manages the project: a new chat for it, or one that is there already.
+function pickManager(at, p) { menu(at, [{ head: 'Project manager' }, { name: 'A new chat', note: 'Starts fresh and gets to know the others', run: () => call('setManager', p.id, true) }, ...members(p.id).slice(0, 12).map(c => ({ name: c.title, note: 'Keeps its history', run: () => makeManager(c) }))]); }
+function makeManager(c) {
+  const now = members(c.projectId).find(x => x.role === 'manager'); const go = () => call('setManager', c.projectId, c.id).then(() => toast(`${c.title} is now the project manager.`));
+  if (!now) return go(); dialogBox(`Make "${c.title}" the project manager?`, `"${now.title}" has that job now. It stays in the project as an ordinary chat.`, null, 'Make project manager', go);
+}
+const FIND = 'Find the chats I already have that belong to this project, and add the active ones.';
 const briefs = new Map(); // how far each project is, from the ticked boxes in its brief: { s: { dir, total, done }, t }
 function projectHello(p) {
-  return el('div.hello', {}, el('h2', {}, p.name), el('p', {}, 'Write what you need and it goes to the chat that fits, or to a new one. Pick a chat under "To" to message it directly.'), can('chats', 'full') ? el('div.go', {}, el('button.btn', { onclick: () => addChats(p) }, 'Add chats you already have')) : null);
+  return el('div.hello', {}, el('h2', {}, p.name), el('p', {}, 'Write what you need and it goes to the chat that fits, or to a new one. Pick a chat under "To" to message it directly.'), can('chats', 'full') ? el('div.go', {}, el('button.btn.main', { title: 'A chat looks through Claude Code and Codex and shows you what it wants to add', onclick: () => sendToProject(FIND, []) }, 'Find my active chats'), el('button.btn', { onclick: () => addChats(p) }, 'Choose them yourself')) : null);
 }
 // Who said it, above each answer in the group view. Clicking replies to that chat.
 function speaker(item) {
@@ -61,7 +68,7 @@ function projectMenu(e, p) {
   menu(at, [
     { name: 'New chat in this project', run: () => create(p.id) }, all ? { name: 'Add chats you already have', run: () => addChats(p) } : null,
     { name: 'Overview', note: p.brief ? 'Goal, milestones, to-dos, rules, blocks' : 'Keep track of it, and set blocks', run: () => S.proj === p.id ? setBoard(true) : (S.board = p.id, openProject(p.id)) },
-    all ? { name: 'Access…', note: projectMode(p).name, run: () => projectModeMenu(at, p) } : null,
+    all && !S.far ? { name: 'Computers…', note: teamOf(p.id).length ? `This one and ${teamOf(p.id).map(x => x.name).join(', ')}` : 'Work on it with more than one', run: () => teamCard(p) } : null, all ? { name: 'Access…', note: projectMode(p).name, run: () => projectModeMenu(at, p) } : null,
     { name: 'Rename', run: () => dialogBox('Rename project', '', p.name, 'Rename', v => v && call('updateProject', p.id, { name: v })) }, { name: p.pinned ? 'Unpin' : 'Pin to top', run: () => call('updateProject', p.id, { pinned: !p.pinned }) }, all ? { name: 'Folders…', note: folderNote(p), run: () => folderMenu(at, p, true) } : null,
     ...['claude', 'gpt'].filter(many).map(ai => { const pin = accs(ai).find(a => a.id === p.accounts?.[ai])?.id; const set = id => call('updateProject', p.id, { accounts: { ...p.accounts, [ai]: id } });
       return { name: `${NAMES[ai]} account`, note: pin ? accName(ai, pin) : 'Same as everywhere', run: () => menu(at, [{ head: `${NAMES[ai]} account for this project` }, { name: 'Same as everywhere', on: !pin, run: () => set(null) }, ...accs(ai).map(a => ({ name: accName(ai, a.id), on: a.id === pin, run: () => set(a.id) }))]) }; }),
@@ -93,7 +100,7 @@ async function addChats(p) {
   const count = () => { add.disabled = !picked.size; add.textContent = picked.size ? `Add ${picked.size} chat${picked.size > 1 ? 's' : ''}` : 'Add'; };
   const row = h => el(`label.opt.${h.provider || 'any'}`, { title: h.cwd || '' }, el('input', { type: 'checkbox', checked: picked.has(h.id), onchange: e => { if (e.target.checked) picked.set(h.id, h); else picked.delete(h.id); count(); } }), el('i'), el('span.name', {}, h.title), el('small', {}, (h.cwd || '').split(/[\\/]/).filter(Boolean).pop() || ''));
   function draw() {
-    const q = find.value.trim().toLowerCase(); const hit = h => !q || h.title.toLowerCase().includes(q) || (h.cwd || '').toLowerCase().includes(q); const out = []; const part = (t, l) => { if (l.length) out.push(el('h2', {}, t), ...l.slice(0, 150).map(row)); };
+    const q = find.value.trim().toLowerCase(); const hit = h => !q || h.title.toLowerCase().includes(q) || (h.cwd || '').toLowerCase().includes(q); const out = []; const part = (t, l) => { if (!l.length) return; const all = l.slice(0, 150); const on = all.every(h => picked.has(h.id)); out.push(el('h2.pick-head', {}, t, el('button', { type: 'button', onclick: () => { for (const h of all) if (on) picked.delete(h.id); else picked.set(h.id, h); count(); draw(); } }, on ? 'Select none' : 'Select all')), ...all.map(row)); };
     part('In Uniroof', [...S.chats.values()].filter(c => !c.projectId && !c.parent && !c.archived && (c.session || c.forkFrom)).filter(hit).map(c => ({ ...c, here: true })));
     if (!rows) out.push(el('p.empty', {}, 'Looking for your Claude Code and Codex chats…')); else { const l = rows.filter(hit); part('From the project folder', l.filter(same)); part('Other folders', l.filter(h => !same(h))); if (!out.length) out.push(el('p.empty', {}, 'Nothing found.')); }
     list.replaceChildren(...out);

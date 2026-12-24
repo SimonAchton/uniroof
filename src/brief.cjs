@@ -13,12 +13,12 @@ const FILES = {
 const where = cwd => path.join(cwd, DIR);
 const read = (cwd, f) => { try { const p = path.join(where(cwd), f); return fs.statSync(p).size > 1e6 ? '' : fs.readFileSync(p, 'utf8'); } catch { return ''; } }; // removed by hand
 const day = (t = Date.now()) => { const d = new Date(t); return [d.getFullYear(), d.getMonth() + 1, d.getDate()].map(n => String(n).padStart(2, '0')).join('-'); };
-const git = (cwd, ...a) => new Promise(done => execFile('git', a, { cwd, windowsHide: true, timeout: 8000 }, (e, out) => done(e ? null : out.trim())));
+const git = (cwd, ...a) => new Promise(done => execFile('git', a, { cwd, windowsHide: true, timeout: 30000 }, (e, out) => done(e ? null : out.trim())));
 
 async function add(cwd, name) {
-  const d = where(cwd); const fresh = !fs.existsSync(d); fs.mkdirSync(d, { recursive: true });
+  const d = where(cwd); if (!fs.existsSync(d)) await keepOut(cwd, true); fs.mkdirSync(d, { recursive: true }); // the user's notes do not end up in the project's git history unless they want that; said before the files are there, so they never show up as changes
   for (const [f, make] of Object.entries(FILES)) { try { fs.writeFileSync(path.join(d, f), make(name), { flag: 'wx' }); } catch (e) { if (e.code !== 'EEXIST') throw e; } }
-  if (fresh) await keepOut(cwd, true); return d; // the user's notes do not end up in the project's git history unless they want that
+  return d;
 }
 
 // --- git: are these notes part of what others get? ------------------------------------------------------------------

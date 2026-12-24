@@ -39,8 +39,11 @@ class Accounts {
     this.row(id); if (this.open.has(id)) return this.open.get(id);
     const dir = path.join(this.folder, id); const x = this.make(id === 'main' ? { id } : { id, dir, prepare: () => prepare(this.p, dir) }); this.open.set(id, x); return x;
   }
-  // The project's own account if it has one, otherwise the one in use everywhere.
-  accountFor(chat) { const pin = chat?.projectId && this.hub.projects.find(x => x.id === chat.projectId)?.accounts?.[this.p]; return pin && this.has(pin) ? pin : this.active; }
+  // The chat's own account if it has one (a helper has that of its chat), then the project's, otherwise the one in use everywhere.
+  accountFor(chat) {
+    const own = chat?.pins?.[this.p] || chat?.parent && this.hub.chats.find(c => c.id === chat.parent)?.pins?.[this.p]; if (own && this.has(own)) return own;
+    const pin = chat?.projectId && this.hub.projects.find(x => x.id === chat.projectId)?.accounts?.[this.p]; return pin && this.has(pin) ? pin : this.active;
+  }
   of(chat) { return this.get(this.accountFor(chat)); }
   at(chat) { return this.open.get(chat.accounts?.[this.p] || 'main'); } // where the chat is open now
   async move(chat) {
@@ -73,7 +76,13 @@ class Accounts {
     const x = this.get(id); const s = await x.status(); if (s.signedIn) await x.refreshUsage().catch(() => {});
     if (id !== this.active && x.idle?.() && !this.hub.chats.some(c => c.provider === this.p && this.hub.state(c.id).busy && this.accountFor(c) === id)) x.closeAll(); return { ...s, usage: x.usage || null };
   }
-  use(id) { this.row(id); this.data.active = id; this.told(); }
+  // all: also the chats and projects that have an account of their own. A chat that is working finishes its answer first and moves with its next message.
+  // Returns the chats that had stopped at a limit or a lost sign-in and now have another account, so that the user can let them go on.
+  use(id, all) {
+    this.row(id); const stuck = this.hub.halted?.(this.p) || []; this.data.active = id;
+    if (all) { for (const c of this.hub.chats) if (c.pins?.[this.p]) { delete c.pins[this.p]; this.hub.changed(c); } for (const j of this.hub.projects) if (j.accounts?.[this.p]) { delete j.accounts[this.p]; this.hub.saveProject(j); } }
+    this.told(); return stuck.filter(x => { const c = this.hub.chat(x); return this.accountFor(c) !== (c.accounts?.[this.p] || 'main'); });
+  }
   rename(id, name) { this.row(id).name = String(name).trim().slice(0, 40); this.told(); }
   async signIn(id, openUrl, way) { const x = this.get(id); await x.signIn(openUrl, way); return x.status(); }
   cancelSignIn() { for (const x of this.open.values()) x.cancelSignIn?.(); }
@@ -95,9 +104,9 @@ class Accounts {
   }
   async forget(id) {
     const keep = this.p === 'gpt' && !this.row(id).pending ? KIT.gpt.chats : []; const x = this.open.get(id); const gone = x?.gone?.(); x?.closeAll(); this.open.delete(id); await gone; this.data.list = this.data.list.filter(a => a.id !== id); if (this.data.active === id) this.data.active = 'main';
-    for (const c of this.hub.chats) if (c.accounts?.[this.p] === id) delete c.accounts[this.p];
+    for (const c of this.hub.chats) { if (c.accounts?.[this.p] === id) delete c.accounts[this.p]; if (c.pins?.[this.p] === id) { delete c.pins[this.p]; this.hub.changed(c); } }
     for (const j of this.hub.projects) if (j.accounts?.[this.p] === id) { delete j.accounts[this.p]; this.hub.saveProject(j); }
-    try { discard(path.join(this.folder, id), keep); } catch { /* a file still in use: tidied at the next start */ }
+    const clear = left => { try { discard(path.join(this.folder, id), keep); } catch { if (left) setTimeout(clear, 5000, left - 1).unref?.(); } }; clear(6); // a file can still be in use for a moment; what is left after that goes at the next start
     this.told();
   }
   static tidy(folder, both) { // at the start: leftovers of a sign-in that was cut short, or of a removal that could not finish

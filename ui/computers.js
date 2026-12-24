@@ -14,7 +14,7 @@ function learnComputers(s) { S.computers = s; pcDraw?.(); pcSign(); pcAsk(); }
 function pcSign() { // always visible while another computer does something here
   const h = S.computers.host; const views = h.views || []; const x = $('inuse'); x.hidden = !h.running.length && !views.length; if (x.hidden) return;
   const names = [...new Set([...views.map(v => v.name), ...h.running.map(j => j.by || 'Another computer')])]; const has = k => views.some(v => v.kind === k);
-  const does = [has('control') ? 'Controls the screen' : has('screen') ? 'Sees the screen' : null, has('chats') ? 'has the chats open' : null, h.running.length > 1 ? `${h.running.length} commands` : h.running.length ? plainLine(h.running[0].command) : null].filter(Boolean).join(' · ');
+  const does = [has('control') ? 'Controls the screen' : has('screen') ? 'Sees the screen' : null, has('chats') ? 'has the chats open' : has('team') ? 'works on a project with it' : null, h.running.length > 1 ? `${h.running.length} commands` : h.running.length ? plainLine(h.running[0].command) : null].filter(Boolean).join(' · ');
   x.replaceChildren(icon('monitor'), el('span', {}, el('b', {}, `${names.join(' and ')} ${names.length > 1 ? 'are' : 'is'} using this computer`), el('small', {}, does[0].toUpperCase() === does[0] || !views.length ? does : does[0].toUpperCase() + does.slice(1))), el('button.btn', { title: 'Ends everything at once and keeps them out until you allow it again', onclick: () => call('hostStop') }, 'Stop'));
 }
 // A command from a computer that has to ask: shown word for word, one at a time, and gone again when it is answered or given up.

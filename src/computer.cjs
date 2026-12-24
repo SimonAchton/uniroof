@@ -132,9 +132,10 @@ class Worker {
     if (WIN) execFile(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe'), ['/T', '/F', '/PID', String(j.p.pid)], { windowsHide: true }, () => {}); else { try { process.kill(-j.p.pid, 'SIGTERM'); } catch { /* ended */ } setTimeout(() => { if (j.state === 'running') try { process.kill(-j.p.pid, 'SIGKILL'); } catch { /* ended */ } }, 3000).unref(); }
   }
   stopAll() { for (const j of this.running()) this.stop(j.id); }
-  list(rel) { // every file under a folder, with size and time, so that only what changed is copied
+  list(rel, skip) { // skip: leaves out what is made again on each computer (team.cjs)
+    // every file under a folder, with size and time, so that only what changed is copied
     const top = this.inside(rel); const out = []; if (!fs.existsSync(top)) return out; if (fs.statSync(top).isFile()) { const s = fs.statSync(top); return [{ path: '', size: s.size, time: Math.round(s.mtimeMs) }]; }
-    const todo = ['']; while (todo.length) { const d = todo.pop(); for (const e of fs.readdirSync(path.join(top, d), { withFileTypes: true })) { const p = d ? d + '/' + e.name : e.name; if (e.isDirectory()) todo.push(p); else if (e.isFile() && !e.name.endsWith('.uniroof-part')) { const s = fs.statSync(path.join(top, p)); out.push({ path: p, size: s.size, time: Math.round(s.mtimeMs) }); if (out.length > 200000) throw fail(413, 'That folder has more than 200,000 files.'); } } }
+    const todo = ['']; while (todo.length) { const d = todo.pop(); for (const e of fs.readdirSync(path.join(top, d), { withFileTypes: true })) { if (skip?.has(e.name)) continue; const p = d ? d + '/' + e.name : e.name; if (e.isDirectory()) todo.push(p); else if (e.isFile() && !e.name.endsWith('.uniroof-part')) { const s = fs.statSync(path.join(top, p)); out.push({ path: p, size: s.size, time: Math.round(s.mtimeMs) }); if (out.length > 200000) throw fail(413, 'That folder has more than 200,000 files.'); } } }
     return out;
   }
   // The screen as fast as this system hands out pictures; only used where Uniroof itself does not run.
@@ -235,13 +236,13 @@ class Host {
         case '/run': { can('run', 'ask'); const j = w.run(b, id, may.run === 'on' ? null : j => this.ask(guest, j)); if (!j.waiting) this.told({ type: 'run', name: guest.name, command: b.command }); return say(j); }
         case '/job': return say(await w.wait(mine(b.id), b.wait));
         case '/stop': return say(w.stop(mine(b.id)));
-        case '/list': can('files', 'read'); return say(w.list(b.path));
-        case '/live/chats': case '/live/screen': return this.join(q, r, guest, may, can, u.pathname.slice(6));
+        case '/list': can('files', 'read'); return say(w.list(b.path, b.skip ? require('./team.cjs').SKIP : null));
+        case '/live/chats': case '/live/screen': case '/live/team': return this.join(q, r, guest, may, can, u.pathname.slice(6));
         case '/attach': { can('chats', 'use'); if (!this.hooks.attach) throw fail(404, 'There are no chats on that computer.'); const to = this.hooks.attach(u.searchParams.get('name')); await this.keep(q, to, 200e6); now(); can('chats', 'use'); return say({ path: to }); }
         case '/bye': say({}); return this.remove(id);
         case '/file': {
           can('files', 'write'); const to = w.inside(u.searchParams.get('path')); const part = to + '.uniroof-part'; fs.mkdirSync(path.dirname(to), { recursive: true }); const h = crypto.createHash('sha256'); const out = fs.createWriteStream(part);
-          try { await new Promise((ok, bad) => { q.on('data', d => h.update(d)); q.on('error', bad); q.on('aborted', () => bad(fail(400, 'The copy was cut off.'))); out.on('error', bad); out.on('finish', ok); q.pipe(out); }); now(); can('files', 'write'); if (!WIN && program(part)) fs.chmodSync(part, 0o755); fs.renameSync(part, to); } catch (e) { out.destroy(); fs.rmSync(part, { force: true }); throw e; }
+          try { await new Promise((ok, bad) => { q.on('data', d => h.update(d)); q.on('error', bad); q.on('aborted', () => bad(fail(400, 'The copy was cut off.'))); out.on('error', bad); out.on('finish', ok); q.pipe(out); }); now(); can('files', 'write'); const was = u.searchParams.get('was'); if (was) { const s = fs.existsSync(to) && fs.statSync(to); if ((s ? `${s.size},${Math.round(s.mtimeMs)}` : 'none') !== was) throw fail(409, 'That file was changed there in the meantime.'); } if (!WIN && program(part)) fs.chmodSync(part, 0o755); fs.renameSync(part, to); } catch (e) { out.destroy(); fs.rmSync(part, { force: true }); throw e; }
           const t = Number(u.searchParams.get('time')); if (t) fs.utimesSync(to, new Date(t), new Date(t)); return say({ sha256: h.digest('hex') });
         }
       }
@@ -254,10 +255,11 @@ class Host {
   async keep(q, to, max) { let n = 0; const s = new Transform({ transform(d, _, next) { n += d.length; next(n > max ? fail(413, 'That file is too large.') : null, d); } }); try { await require('node:stream/promises').pipeline(q, s, fs.createWriteStream(to)); } catch (e) { fs.rmSync(to, { force: true }); throw e; } }
   // Chats or the screen, for as long as the other side keeps its window open.
   join(q, r, guest, may, can, kind) {
-    can(kind, kind === 'chats' ? 'read' : 'see'); const hook = kind === 'chats' ? this.hooks.chats : this.hooks.screen || pictures; if (!hook) throw fail(404, 'Only commands, files and the screen can be used there: its chats need Uniroof itself.');
-    if ([...this.views].filter(v => v.guest === guest.id && !v.peek).length >= 6) throw fail(429, 'Too many windows are open on that computer already.'); q.socket.setNoDelay(true); r.writeHead(200, { 'content-type': 'application/octet-stream' }); r.flushHeaders();
-    const pipe = new Pipe(q, r, 8e6); const v = { guest: guest.id, name: guest.name, kind: kind === 'screen' && may.screen === 'use' ? 'control' : kind, pipe }; this.views.add(v); pipe.on('close', () => { this.views.delete(v); this.told({ type: 'views' }); }); this.told({ type: 'views', name: guest.name, opened: v.kind });
-    Promise.resolve(hook({ pipe, guest, may, host: this })).catch(e => { pipe.say({ error: e.message }); setTimeout(() => pipe.close(), 300); });
+    const team = kind === 'team'; can(kind === 'screen' ? kind : 'chats', kind === 'screen' ? 'see' : team ? 'use' : 'read'); const hook = kind !== 'screen' ? this.hooks.chats : this.hooks.screen || pictures; if (!hook) throw fail(404, 'Only commands, files and the screen can be used there: its chats need Uniroof itself.');
+    if ([...this.views].filter(v => v.guest === guest.id && !v.peek && v.kind !== 'team').length >= 6) throw fail(429, 'Too many windows are open on that computer already.'); if (team) for (const v of [...this.views]) if (v.guest === guest.id && v.kind === 'team') v.pipe.close(); // the newest one counts
+    q.socket.setNoDelay(true); r.writeHead(200, { 'content-type': 'application/octet-stream' }); r.flushHeaders();
+    const pipe = new Pipe(q, r, 8e6); const v = { guest: guest.id, name: guest.name, kind: kind === 'screen' && may.screen === 'use' ? 'control' : kind, pipe }; this.views.add(v); pipe.on('close', () => { this.views.delete(v); this.told({ type: 'views' }); }); this.told({ type: 'views', name: guest.name, opened: team ? undefined : v.kind });
+    Promise.resolve(hook({ pipe, guest, may, host: this, team })).catch(e => { pipe.say({ error: e.message }); setTimeout(() => pipe.close(), 300); });
   }
 }
 
@@ -282,10 +284,10 @@ class Remote {
     const r = await this.post('/pair', { name, proof: await prove(code, 'guest', this.me.id, id) }); if (!same(r.proof, await prove(code, 'host', this.me.id, id))) throw new Error('That computer did not know the code itself, so it was not paired.'); return { id, name: r.name, address: this.address, port: this.port };
   }
   async screen() { const l = []; for await (const b of await this.request('GET', '/screen')) l.push(b); return Buffer.concat(l); }
-  async send(from, to) {
-    const s = fs.statSync(from); const h = crypto.createHash('sha256'); const f = new Transform({ transform(d, _, next) { h.update(d); next(null, d); } }); fs.createReadStream(from).on('error', e => f.destroy(e)).pipe(f); const r = await this.request('POST', `/file?path=${encodeURIComponent(to)}&time=${Math.round(s.mtimeMs)}`, undefined, { stream: f, ms: 120000 }); if (r.sha256 !== h.digest('hex')) throw new Error(`${to} did not arrive whole.`);
+  async send(from, to, was) { // was: how the file there has to look still, as size,time or none
+    const s = fs.statSync(from); const h = crypto.createHash('sha256'); const f = new Transform({ transform(d, _, next) { h.update(d); next(null, d); } }); fs.createReadStream(from).on('error', e => f.destroy(e)).pipe(f); const r = await this.request('POST', `/file?path=${encodeURIComponent(to)}&time=${Math.round(s.mtimeMs)}${was ? '&was=' + was : ''}`, undefined, { stream: f, ms: 120000 }); if (r.sha256 !== h.digest('hex')) throw new Error(`${to} did not arrive whole.`);
   }
-  async fetch(from, to, time) { const r = await this.request('GET', '/file?path=' + encodeURIComponent(from), undefined, { ms: 120000 }); fs.mkdirSync(path.dirname(to), { recursive: true }); const part = to + '.uniroof-part'; const size = Number(r.headers['content-length']); await require('node:stream/promises').pipeline(r, fs.createWriteStream(part)); if (fs.statSync(part).size !== size) throw new Error(`${from} did not arrive whole.`); fs.renameSync(part, to); if (time) fs.utimesSync(to, new Date(time), new Date(time)); }
+  async fetch(from, to, time, still) { const r = await this.request('GET', '/file?path=' + encodeURIComponent(from), undefined, { ms: 120000 }); fs.mkdirSync(path.dirname(to), { recursive: true }); const part = to + '.uniroof-part'; const size = Number(r.headers['content-length']); await require('node:stream/promises').pipeline(r, fs.createWriteStream(part)); if (fs.statSync(part).size !== size) throw new Error(`${from} did not arrive whole.`); if (still && !still()) { fs.rmSync(part, { force: true }); throw Object.assign(new Error('It was changed here in the meantime.'), { code: 'moved' }); } fs.renameSync(part, to); if (time) fs.utimesSync(to, new Date(time), new Date(time)); }
   // An open connection both ways: chats (their messages and events) or the screen (pictures, mouse and keys).
   async live(kind) { const up = new PassThrough(); const r = await this.request('POST', '/live/' + kind, undefined, { stream: up, agent: false, ms: 30000 }); return new Pipe(r, up, 256e6); }
   close() { this.agent.destroy(); }

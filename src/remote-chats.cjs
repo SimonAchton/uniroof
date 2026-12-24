@@ -1,10 +1,10 @@
 'use strict';
 // This computer's chats, used from another of the user's computers. Everything the other side may do is listed here by name; nothing else is reachable.
-const fs = require('node:fs'); const path = require('node:path'); const { reach } = require('./computer.cjs'); const { far, uid, NAMES } = require('./hub.cjs');
+const fs = require('node:fs'); const path = require('node:path'); const { fold } = require('./platform.cjs'); const { reach } = require('./computer.cjs'); const { far, uid, NAMES } = require('./hub.cjs'); const { DIR: BRIEF } = require('./brief.cjs'); const { fine } = require('./team.cjs');
 const IMAGE = /\.(png|jpe?g|gif|webp)$/i; const SAFE = ['ask', 'plan']; const EVENTS = ['chat', 'removed', 'project', 'project-removed', 'groups', 'item', 'delta', 'usage', 'models', 'agents', 'term', 'term-end', 'board'];
 const inside = (f, dir) => { const in_ = (a, b) => { const r = path.relative(a, b); return !r || !r.startsWith('..') && !path.isAbsolute(r); }; try { return in_(dir, f) && in_(fs.realpathSync.native(dir), fs.realpathSync.native(f)); } catch { return false; } }; // the names are compared first, so that a made-up network path is never looked up
 const only = (o, keys) => Object.fromEntries(Object.entries(o || {}).filter(([k]) => keys.includes(k)));
-const project = ({ accounts, ...p }) => p; const agent = ({ command, install, ...a }) => a; // which sign-ins and programs are used here stays here
+const project = ({ accounts, team, joined, ...p }) => p; const agent = ({ command, install, ...a }) => a; // which sign-ins and programs are used here stays here
 
 function chats(hub, api, data) {
   const kept = path.join(data, 'attachments');
@@ -13,6 +13,31 @@ function chats(hub, api, data) {
 
   const working = new Map(); // guest id -> what it has set going here, to be ended when it is shut out
   function end(id) { for (const w of working.get(id) || []) { w.over = true; for (const t of w.terms) hub.terminals?.close(t); for (const t of w.typed) if (!w.terms.has(t)) hub.terminals?.write(t, '\x03'); } working.delete(id); hub.stopOver().catch(() => {}); }
+
+  // --- a project that several computers work on (the other end is team.cjs) ---------------------------------------
+  const views = pid => hub.chats.filter(c => c.projectId === pid).map(c => hub.view(c));
+  function joinProject(o, guest) { // the project there gets its place here: a folder in the shared folder, or one the user has here already
+    let p = o.id && hub.projects.find(p => p.id === o.id); if (!p && o.own) throw new Error('That project was removed there. Take the computer out of the project and add it again.');
+    if (!p) { const root = hub.computers.host?.worker.root; if (!root) throw new Error('That computer does not let others use it right now.'); const by = `${guest?.id} ${o.key}`; let cwd;
+      for (let i = 1; ; i++) { cwd = path.join(root, fine(o.folder || o.name) + (i > 1 ? ` ${i}` : '')); p = hub.projects.find(p => fold(path.resolve(p.cwd)) === fold(cwd)); if (p ? p.joined === by : o.id && i === 1 || !fs.existsSync(cwd) || !fs.readdirSync(cwd).length) break; } // a folder that belongs to something else is left alone, also when it has the same name
+      fs.mkdirSync(cwd, { recursive: true }); if (!p) { p = hub.createProject({ name: String(o.name || 'Project').slice(0, 80), cwd }); hub.project(p.id).joined = by; hub.store.save(); } }
+    const top = hub.computers.host?.worker.root; return { id: p.id, name: p.name, folder: p.cwd, place: top && inside(p.cwd, top) ? path.relative(top, p.cwd).split(path.sep).join('/') : null, chats: views(p.id) };
+  }
+  function assign(o, guest, all) {
+    const p = hub.project(o.project); const item = String(o.item); const had = hub.chats.find(c => c.projectId === p.id && hub.items(c.id).some(i => i.id === item)); if (had) return hub.view(had); // it came before, and only the answer got lost
+    const shared = hub.computers.host?.worker.root; const ours = shared && inside(p.cwd, shared); if (ours && !p.brief && fs.existsSync(path.join(p.cwd, BRIEF))) hub.updateProject(p.id, { brief: true });
+    const key = b => `${b.kind} ${b.place || b.command}`.toLowerCase(); const more = (Array.isArray(o.blocks) ? o.blocks : []).filter(b => !(p.blocks || []).some(x => key(x) === key(b) && (x.access === b.access || x.access === 'none'))); if (ours && more.length) try { hub.setBlocks(p.id, [...(p.blocks || []), ...more], true); } catch { /* means nothing here */ } // the user's blocks go along; none is ever taken away
+    let c = o.chat && hub.chats.find(c => c.id === o.chat); if (o.chat && (!c || c.projectId !== p.id)) throw new Error('That chat was deleted there or moved out of the project.');
+    const mode = all ? (['ask', 'edit', 'auto', 'full'].includes(o.mode) ? o.mode : 'ask') : 'ask'; c ||= hub.create({ title: String(o.title || '').replace(/\s+/g, ' ').trim().slice(0, 60) || 'New chat', projectId: p.id, cwd: p.cwd, mode, ai: hub.providers[o.ai] ? o.ai : null }); const text = String(o.text).slice(0, 200000); const from = String(o.from || 'A chat').slice(0, 80);
+    const put = outcome => { if (hub.chats.includes(c)) { hub.put(c.id, { id: item, outcome }); if (o.once && outcome.state === 'done') hub.update(c.id, { archived: true }); } };
+    hub.enqueue(c, { depth: 1, replyTo: null, files: [], done: r => put(r.stopped ? { state: 'stopped' } : r.error ? { state: 'failed', text: r.error.message } : { state: 'done', text: (r.answer || '').slice(0, 100000) }), item: { id: item, kind: 'peer', text, fromTitle: `${from} on ${guest.name}` },
+      text: `[Message from another chat] From "${from}" on another computer, "${guest.name}". Not from the user. ${o.reply === false ? 'No answer is expected.' : 'Finish the work before you end your turn: only your final answer is sent back.'} ${ours ? 'You work in this computer\'s copy of the project folder. What you create or change in it is copied back by itself, so keep results inside it and name them in your answer. If a file you need is missing, say so.' : 'This computer has its own copy of the project. Share what you changed the way the project does it, for example through Git, and say in your answer what it is.'}\n\n${text}` });
+    hub.emit('used', { type: 'work', name: guest.name, title: c.title }); return hub.view(c);
+  }
+  function outcome(chat, item) {
+    const c = hub.chats.find(c => c.id === chat); const i = c && hub.items(c.id).find(i => i.id === item); if (!i) return { state: 'missing' }; if (i.outcome) return i.outcome; if (i.cancelled) return { state: 'stopped' };
+    const s = hub.state(c.id); return s.turn?.job.item.id === item || s.queue.some(j => j.item.id === item) ? { state: 'working' } : { state: 'lost' };
+  }
 
   function calls(guest, may, me) {
     const all = may.chats === 'full'; const files = l => (Array.isArray(l) ? l : []).map(f => { if (!inside(f?.path, kept)) throw new Error('That file did not arrive on the other computer. Attach it again.'); return { path: f.path, name: String(f.name || path.basename(f.path)).slice(0, 200) }; });
@@ -31,12 +56,13 @@ function chats(hub, api, data) {
       send: (id, text, l) => theirs(() => api.send(id, String(text), files(l))), sendProject: (id, text, l, to) => theirs(() => api.sendProject(id, String(text), files(l), to)), again: id => theirs(() => api.again(id)),
       branch: (id, item) => { const c = api.branch(id, item); return all || SAFE.includes(c.mode) ? c : hub.update(c.id, { mode: 'ask' }); },
       create: o => { const c = api.create(all ? o : only(o, ['ai', 'from', 'projectId'])); return all || SAFE.includes(c.mode) ? c : hub.update(c.id, { mode: 'ask' }); },
-      update: (id, p) => { if (!all) { if ('mode' in p && !SAFE.includes(p.mode)) refuse('Chats there always ask before they change something.'); if ('cwd' in p || 'dirs' in p) refuse('You may not choose folders there.'); if (p.projectId && !('mode' in p)) p = { ...p, mode: hub.chat(id).mode }; } return api.update(id, p); },
+      update: (id, p) => { if ('pins' in p) refuse('Accounts are chosen at that computer.'); if (!all) { if ('mode' in p && !SAFE.includes(p.mode)) refuse('Chats there always ask before they change something.'); if ('cwd' in p || 'dirs' in p) refuse('You may not choose folders there.'); if (p.projectId && !('mode' in p)) p = { ...p, mode: hub.chat(id).mode }; } return api.update(id, p); },
       settle: (id, ask, a) => {
-        if (all) return api.settle(id, ask, a); if (a && !a.answers && !a.dismissed && a.decision !== 'deny') refuse('This can only be allowed by someone at that computer.');
+        if (a?.decision && a.decision !== 'deny' && hub.items(id).find(i => i.id === ask)?.local) refuse('Changes to the app itself can only be allowed by someone at that computer.'); if (all) return api.settle(id, ask, a); if (a && !a.answers && !a.dismissed && a.decision !== 'deny') refuse('This can only be allowed by someone at that computer.');
         if (a?.answers && !SAFE.includes(hub.chat(id).mode)) refuse('This chat works there without asking, so only someone at that computer can answer it.'); // a chat that asks first can be answered from here
         const answers = Object.fromEntries(Object.entries(a?.answers || {}).map(([k, l]) => [k, (Array.isArray(l) ? l : [l]).map(String)])); return api.settle(id, ask, a?.answers ? { answers } : a ? { decision: 'deny' } : null);
       },
+      teamProjects: () => hub.projects.map(p => ({ id: p.id, name: p.name, folder: path.basename(p.cwd) })), joinProject: o => joinProject(o || {}, guest), assign: o => theirs(() => assign(o || {}, guest, all)), outcome,
       createProject: o => project(api.createProject(only(o, all ? ['name', 'cwd'] : ['name']))), updateProject: (id, p) => project(api.updateProject(id, only(p, all ? ['name', 'collapsed', 'pinned', 'cwd', 'dirs', 'mode'] : ['name', 'collapsed', 'pinned']))),
     };
     if (!all) return use;
@@ -47,8 +73,9 @@ function chats(hub, api, data) {
     if (!EVENTS.includes(e.type)) return null; if (e.type === 'project') return { ...e, project: project(e.project) }; if (e.type === 'agents') return { ...e, list: e.list.map(agent) };
     if (e.type === 'usage') { const on = hub.providers[e.provider]?.active; return on && e.account !== on ? null : { ...e, account: 'main' }; } return e;
   };
-  function join({ pipe, guest, may }) {
-    const me = { name: guest.name, ask: may.chats !== 'full', over: false, terms: new Set(), typed: new Set() }; if (!working.has(guest.id)) working.set(guest.id, new Set()); working.get(guest.id).add(me); const can = calls(guest, may, me); const tell = e => { const x = event(e); if (x && (may.chats === 'full' || !x.type.startsWith('term'))) pipe.say(x); }; hub.on('event', tell); pipe.on('close', () => hub.off('event', tell));
+  const quiet = e => ['chat', 'removed', 'project-removed'].includes(e.type) || e.type === 'item' && !!(e.item.outcome || e.item.kind === 'peer' && e.item.cancelled); // all that a computer in the same project needs to hear
+  function join({ pipe, guest, may, team }) {
+    const me = { name: guest.name, ask: may.chats !== 'full', over: false, terms: new Set(), typed: new Set() }; if (!working.has(guest.id)) working.set(guest.id, new Set()); working.get(guest.id).add(me); const can = calls(guest, may, me); const tell = e => { if (team && !quiet(e)) return; const x = event(e); if (x && (may.chats === 'full' || !x.type.startsWith('term'))) pipe.say(x); }; hub.on('event', tell); pipe.on('close', () => hub.off('event', tell));
     pipe.on('message', async m => {
       if (!Number.isInteger(m?.id) || !Array.isArray(m.args)) return; const say = v => pipe.say({ reply: m.id, ...v });
       if (!Object.hasOwn(can, m.name)) return say({ error: 'That is not possible from another computer, or not allowed there.' });

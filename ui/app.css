@@ -221,6 +221,8 @@ dialog .line { display: grid; gap: 4px; margin-top: 12px; color: var(--soft); }
 dialog .path { text-align: left; color: var(--text); overflow: hidden; text-overflow: ellipsis; }
 .pick { height: min(340px, 44vh); overflow-y: auto; margin: 10px 0; border-radius: 12px; background: var(--fill); padding: 4px 8px; }
 .pick h2 { font-size: 11.5px; font-weight: 600; color: var(--soft); margin: 10px 6px 3px; }
+.pick .pick-head { display: flex; justify-content: space-between; align-items: baseline; }
+.pick .pick-head button { font-weight: 400; color: var(--accent); }
 .pick .opt { align-items: center; padding: 4px 6px; }
 .pick .opt input { margin: 0; }
 .pick .opt small { flex: none; max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -356,7 +358,8 @@ details[open]::details-content { block-size: auto; opacity: 1; }
 .box { position: relative; isolation: isolate; }
 .box::before, .box::after { content: ""; position: absolute; inset: -1.5px; border-radius: inherit; corner-shape: inherit; pointer-events: none; opacity: 0; transition: opacity .6s var(--ease);
   background: conic-gradient(from var(--spin), #ff7a1a, #b25cff 30%, #2f7bff 55%, #8a5cff 78%, #ff7a1a); animation: spin 5s linear infinite; animation-play-state: paused; }
-.box::before { padding: 1.5px; mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0); }
+.box::before { inset: -1.6px; border: 1.6px solid transparent; background-origin: border-box; background-clip: border-box; mask: linear-gradient(#000 0 0) padding-box exclude, linear-gradient(#000 0 0) border-box; } /* a border, because its width is always whole pixels: padding made one corner thinner on scaled screens */
+@media (max-resolution: 1.2dppx) { .box::before { inset: -2px; border-width: 2px; } }
 .box::after { z-index: -1; inset: 2px; filter: blur(16px); }
 .box.glow::before { opacity: .95; animation-play-state: running; } .box.glow::after { opacity: light-dark(.22, .3); animation-play-state: running; }
 @keyframes spin { to { --spin: 360deg; } }
@@ -571,3 +574,10 @@ dialog input.code::placeholder { text-transform: none; letter-spacing: 0; }
 #inuse .icon { width: 18px; height: 18px; color: var(--blue); flex: none; }
 .shots { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; margin: 10px 0; }
 .shots figure { margin: 0; } .shots img { width: 100%; border-radius: 10px; display: block; } .shots figcaption { font-size: 12px; color: var(--soft); margin-top: 4px; }
+
+/* a project on several computers */
+.row.there .tag { display: inline-flex; align-items: center; gap: 4px; max-width: 45%; overflow: hidden; text-overflow: ellipsis; }
+.row.there .tag .icon { width: 11px; height: 11px; flex: none; }
+.row.there.away .open { opacity: .5; }
+#members .soft { color: var(--soft); }
+.arow input[type=text] { margin-top: 5px; width: 100%; }

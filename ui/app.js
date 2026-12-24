@@ -59,7 +59,7 @@ function markdown(text, cwd = (S.preview || chat() || project())?.cwd) {
 }
 // [Title](chat:id) in an answer opens that chat. The dot shows how it is doing right now.
 function chatLink(a) {
-  let to = a.getAttribute('href').slice(5).replace(/^\/+/, ''); try { to = decodeURIComponent(to); } catch { /* as it is */ } const c = S.chats.get(to) || [...S.chats.values()].find(x => x.title === to); if (!c) return el('span', {}, a.textContent);
+  let to = a.getAttribute('href').slice(5).replace(/^\/+/, ''); try { to = decodeURIComponent(to); } catch { /* as it is */ } const c = S.chats.get(to) || [...S.chats.values()].find(x => x.title === to); const far = !c && teamChat(to); if (far) return el('a.chatlink', { role: 'link', tabIndex: 0, 'data-chat': far.id, title: teamTitle(far), onclick: e => { e.preventDefault(); teamOpen(far); }, onkeydown: e => { if (e.key === 'Enter') teamOpen(far); } }, dot(far), a.textContent); if (!c) return el('span', {}, a.textContent);
   const go = e => { e.preventDefault(); openAt(c.id); }; return el('a.chatlink', { role: 'link', tabIndex: 0, 'data-chat': c.id, title: linkTitle(c), onclick: go, onkeydown: e => { if (e.key === 'Enter') go(e); } }, dot(c), a.textContent);
 }
 const linkTitle = c => [`Open ${c.title}`, STATES[stateOf(c)]].filter(Boolean).join(' · ');
@@ -72,7 +72,7 @@ async function openAt(id) {
 // Above the message field of a project manager, or of a chat with helpers: the chats of theirs that wait for the user.
 function drawWaits() {
   const at = $('dock').querySelector('.waits'); if (!at) return; const c = chat(); const l = c ? [...S.chats.values()].filter(x => x.waiting && x.id !== c.id && (x.parent === c.id || c.role === 'manager' && c.projectId && x.projectId === c.projectId)) : [];
-  at.hidden = !l.length; at.replaceChildren(...l.map(x => el('button.btn', { onclick: () => openAt(x.id), title: linkTitle(x) }, dot(x), el('span', {}, x.title), el('span.soft', {}, 'needs you'), icon('chevron-right'))));
+  const far = c?.role === 'manager' && c.projectId ? teamChats(c.projectId).filter(x => x.waiting) : []; at.hidden = !l.length && !far.length; at.replaceChildren(...l.map(x => el('button.btn', { onclick: () => openAt(x.id), title: linkTitle(x) }, dot(x), el('span', {}, x.title), el('span.soft', {}, 'needs you'), icon('chevron-right'))), ...far.map(x => el('button.btn', { onclick: () => teamOpen(x), title: teamTitle(x) }, dot(x), el('span', {}, x.title), el('span.soft', {}, `needs you, on ${x.on}`), icon('chevron-right'))));
 }
 async function copy(text, btn) { await navigator.clipboard.writeText(text); const old = [...btn.childNodes]; btn.replaceChildren(btn.querySelector('.icon') ? icon('check') : 'Copied'); setTimeout(() => btn.replaceChildren(...old), 1400); }
 
@@ -92,12 +92,12 @@ function drawList() {
   const shown = c => (!c.parent || c.busy || c.waiting || c.id === S.cur) && (q ? c.title.toLowerCase().includes(q) || snip.has(c.id) : !c.archived);
   if (S.tab === 'chats') {
     for (const p of [...S.projects.values()].sort((a, b) => (b.pinned || 0) - (a.pinned || 0) || a.name.localeCompare(b.name))) {
-      const kids = everyone(p.id).filter(shown).sort((a, b) => (b.role === 'manager') - (a.role === 'manager') || (b.pinned || 0) - (a.pinned || 0) || b.updatedAt - a.updatedAt); if (q && !kids.length && !p.name.toLowerCase().includes(q)) continue;
-      const shut = p.collapsed && !q; const need = everyone(p.id).some(c => c.waiting); section('Projects');
+      const kids = everyone(p.id).filter(shown).sort((a, b) => (b.role === 'manager') - (a.role === 'manager') || (b.pinned || 0) - (a.pinned || 0) || b.updatedAt - a.updatedAt); const far = teamChats(p.id).filter(c => !q || c.title.toLowerCase().includes(q)); if (q && !kids.length && !far.length && !p.name.toLowerCase().includes(q)) continue;
+      const shut = p.collapsed && !q; const need = everyone(p.id).some(c => c.waiting) || far.some(c => c.waiting); section('Projects');
       out.push(el(`div.row.proj${p.id === S.proj ? '.on' : ''}${kids.some(c => c.unread) ? '.unread' : ''}`, { 'data-k': 'p' + p.id, oncontextmenu: e => projectMenu(e, p), ...dropOn({ projectId: p.id }) },
         el('button.fold', { 'aria-expanded': String(!shut), 'aria-label': `Chats in ${p.name}`, onclick: () => call('updateProject', p.id, { collapsed: !p.collapsed }) }, icon('chevron-right')),
         el('button.open', { onclick: () => openProject(p.id) }, el('span.name', {}, p.name), p.pinned ? icon('pin') : null, need && shut ? el('span.tag.need', {}, 'Needs you') : shut && kids.length ? el('span.tag', {}, String(kids.length)) : null),
-        more(p.name, e => projectMenu(e, p))), ...(shut ? [] : kids.map(c => row(c, true))));
+        more(p.name, e => projectMenu(e, p))), ...(shut ? [] : [...kids.map(c => row(c, true)), ...far.map(teamRow)]));
     }
     out.push(...groupRows({ q, row, shown, section, more }));
     const all = [...S.chats.values()].filter(c => !S.projects.has(c.projectId) && !inGroup(c) && shown(c)).sort((a, b) => (b.pinned || 0) - (a.pinned || 0) || b.updatedAt - a.updatedAt);
@@ -155,7 +155,8 @@ function chatMenu(e, c) {
   e.preventDefault(); const at = e.currentTarget; if (!can('chats', 'use')) return; const all = can('chats', 'full');
   menu(at, [
     { name: 'Rename', run: () => rename(c) }, { name: c.pinned ? 'Unpin' : 'Pin to top', run: () => call('update', c.id, { pinned: !c.pinned }) },
-    !c.parent && c.role !== 'manager' ? { name: 'Move to…', note: placeOf(c), run: () => moveMenu(at, c) } : null, all ? { name: 'Folders…', note: folderNote(c), run: () => folderMenu(at, c) } : null, all && !c.session && !c.busy && !c.copyOf && !(c.id === S.cur && S.items.length) ? { name: 'Work in a separate copy', note: 'Own git branch and folder, so chats do not write over each other', run: () => call('separate', c.id) } : null, all && c.copyOf ? { name: 'Remove separate copy…', run: () => dropCopy(c) } : null, !all || !c.copyOf && (c.session || c.busy) ? null : { name: 'Separate copy commands…', note: 'Run when a copy is made or removed', run: () => copyCommands(c.copyOf || c.cwd) }, { name: c.archived ? 'Move back to chats' : 'Archive', run: () => call('update', c.id, { archived: !c.archived }) },
+    !c.parent && c.role !== 'manager' ? { name: 'Move to…', note: placeOf(c), run: () => moveMenu(at, c) } : null, all && c.projectId && !c.parent ? c.role === 'manager' ? { name: 'Stop being project manager', run: () => call('setManager', c.projectId, false) } : { name: 'Make project manager', note: 'Splits up your requests and hands them out', run: () => makeManager(c) } : null,
+    ...(S.far || c.parent ? [] : ['claude', 'gpt'].filter(p => many(p) && (!c.ai || c.ai === p)).map(p => ({ name: `${NAMES[p]} account`, note: accPin(p, c) ? accName(p, accPin(p, c)) : `Same as ${projPin(p, c) ? 'the project' : 'everywhere'}`, run: () => chatAccount(at, p, c) }))), all ? { name: 'Folders…', note: folderNote(c), run: () => folderMenu(at, c) } : null, all && !c.session && !c.busy && !c.copyOf && !(c.id === S.cur && S.items.length) ? { name: 'Work in a separate copy', note: 'Own git branch and folder, so chats do not write over each other', run: () => call('separate', c.id) } : null, all && c.copyOf ? { name: 'Remove separate copy…', run: () => dropCopy(c) } : null, !all || !c.copyOf && (c.session || c.busy) ? null : { name: 'Separate copy commands…', note: 'Run when a copy is made or removed', run: () => copyCommands(c.copyOf || c.cwd) }, { name: c.archived ? 'Move back to chats' : 'Archive', run: () => call('update', c.id, { archived: !c.archived }) },
     !all ? null : { name: 'Delete…', bad: true, run: () => dialogBox(`Delete "${c.title}"?`, c.linked ? 'This removes it from Uniroof only. The original in the other app stays.' : 'This removes the chat from Uniroof for good.' + (c.copyOf ? ` Its separate copy of the folder and the branch ${c.branch} stay.` : ''), null, 'Delete', () => call('remove', c.id)) },
   ]);
 }
@@ -207,10 +208,10 @@ function draw(item) {
       last && r?.why && can('chats', 'use') ? el('button', { title: 'Asks the same thing again with a stronger model or more thinking', onclick: () => call('again', S.cur) }, icon('circle-arrow-up'), 'Try a stronger model') : null, r && item.final ? el('span', {}, [r.name || NAMES[r.provider], r.effort && `${r.effort} thinking`, r.why].filter(Boolean).join(' · ')) : null));
   }
   if (item.kind === 'peer' || item.kind === 'sent') { // one line until opened
-    const id = item.fromId || item.toId; const known = S.chats.get(id); const p = known?.provider || item.fromProvider || item.toProvider || 'any'; const title = S.chats.get(id)?.title || item.fromTitle || item.toTitle || 'a deleted chat'; const sent = item.kind === 'sent';
+    const id = item.fromId || item.toId; const there = teamChat(id); const known = S.chats.get(id) || there; const p = known?.provider || item.fromProvider || item.toProvider || 'any'; const title = S.chats.get(id)?.title || item.fromTitle || item.toTitle || 'a deleted chat'; const sent = item.kind === 'sent';
     const label = sent ? (item.helper ? 'Started helper' : 'To') : item.helper ? 'Helper finished' : item.reply ? 'Answer from' : 'From';
     return el(`details.peer.${p}`, {}, el('summary', {}, icon(item.helper ? 'users' : 'arrow-left-right'), sent && inProject ? el('b', {}, c?.title || '') : null, sent && inProject ? label.toLowerCase() : label, el('i'), el('b', {}, title), el('span', {}, plainLine(item.text)), chev()),
-      el('div', {}, markdown(item.text), item.files?.length ? el('div.shots', {}, item.files.map(f => el('figure', {}, el('img', { src: fileUrl(f.path), alt: f.name }), el('figcaption', {}, f.name)))) : null, S.chats.has(id) ? el('button.btn', { onclick: () => open(id) }, 'Open this chat') : null));
+      el('div', {}, markdown(item.text), item.files?.length ? el('div.shots', {}, item.files.map(f => el('figure', {}, el('img', { src: fileUrl(f.path), alt: f.name }), el('figcaption', {}, f.name)))) : null, S.chats.has(id) ? el('button.btn', { onclick: () => open(id) }, 'Open this chat') : there ? el('button.btn', { onclick: () => teamOpen(there) }, `Open it on ${there.on}`) : null));
   }
   if (item.kind === 'todo') return todoView(item, 'Plan');
   if (item.kind === 'error') return el('div.card', {}, inProject ? speaker(item) : null, el('p.error', {}, item.text), S.far ? null : item.code?.startsWith('signin-') ? el('div.go', {}, el('button.btn.main', { onclick: () => signIn(item.code.slice(7)) }, `Sign in to ${NAMES[item.code.slice(7)]}`), inProject ? null : el('button.btn', { onclick: retry }, 'Send again')) : item.code === 'missing-claude' ? el('div.go', {}, el('button.btn.main', { onclick: () => { getClaude(); showUsage(); } }, 'Get Claude')) : null);
@@ -229,9 +230,10 @@ function todoView(item, label) {
 }
 function drawPermission(item, c) {
   const go = decision => call('settle', item.chatId || S.cur, item.id, { decision });
+  const mayYes = can('chats', 'full') && !(item.local && S.far); // changes to the app itself: only at that computer
   if (item.state !== 'open') return el('p.note', {}, `${item.title}: ${{ allow: 'allowed', always: 'allowed for this chat' }[item.answer?.decision] || 'declined'}`);
-  return el(`div.card.${who(c)}`, {}, S.proj ? speaker(item) : null, el('h3', {}, S.proj ? null : el('i'), item.title), item.reason ? el('p', {}, item.reason) : null, item.detail ? el('pre', {}, item.detail) : null, can('chats', 'full') ? null : el('p.soft', {}, `This can only be allowed on ${S.far.name}.`),
-    !can('chats', 'full') ? can('chats', 'use') ? el('div.go', {}, el('button.btn', { onclick: () => go('deny') }, 'Decline')) : null : el('div.go', {}, el('button.btn.main', { onclick: () => go('allow') }, 'Allow once'), item.always ? el('button.btn', { onclick: () => go('always') }, 'Allow in this chat') : null, el('button.btn', { onclick: () => go('deny') }, 'Decline')));
+  return el(`div.card.${who(c)}`, {}, S.proj ? speaker(item) : null, el('h3', {}, S.proj ? null : el('i'), item.title), item.reason ? el('p', {}, item.reason) : null, item.detail ? el('pre', {}, item.detail) : null, mayYes ? null : el('p.soft', {}, `This can only be allowed on ${S.far.name}.`),
+    !mayYes ? can('chats', 'use') ? el('div.go', {}, el('button.btn', { onclick: () => go('deny') }, 'Decline')) : null : el('div.go', {}, el('button.btn.main', { onclick: () => go('allow') }, 'Allow once'), item.always ? el('button.btn', { onclick: () => go('always') }, 'Allow in this chat') : null, el('button.btn', { onclick: () => go('deny') }, 'Decline')));
 }
 function drawQuestion(item) {
   if (item.state !== 'open') return el('p.note', {}, item.answer?.answers ? 'You answered: ' + Object.values(item.answer.answers).flat().join(', ') : 'Question not answered');
@@ -454,9 +456,11 @@ function event(e) {
   else if (e.type === 'models') api.call('models', e.provider).then(m => { S.models[e.provider] = m; if (chat()) drawBar(); }).catch(() => {});
   else if (e.type === 'fetching') { S.fetching = e.mb; const x = document.querySelector('#popover .got'); if (x) x.textContent = got(); }
   else if (e.type === 'computers') learnComputers(e.state);
+  else if (e.type === 'team') learnTeam(e.state);
   else if (e.type === 'used') toast(`${e.text}.`);
   else if (e.type === 'agents') { learnAgents(e.list); drawColors(); drawUsage(); if (chat()) drawBar(); }
   else if (e.type === 'accounts') { S.accounts[e.provider] = e.list; refresh(e.provider); if (S.proj) drawHead(); }
+  else if (e.type === 'settings') { S.settings[e.key] = e.value; drawColors(); drawUsage(); if (chat()) drawBar(); }
   else if (e.type === 'groups') { S.groups = e.list; drawList(); }
   else if (e.type === 'board') boardChanged(e.id);
   else if (e.type === 'window') windowState(e);

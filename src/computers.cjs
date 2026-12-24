@@ -78,19 +78,19 @@ class Computers {
   report(name, j) { const u = j.use || {}; return `${j.waiting ? `Not started yet: somebody at ${name} has to allow it there first (job ${j.id}).` : j.state === 'running' ? `Still running on ${name} after ${j.seconds} s (job ${j.id}).` : j.state === 'done' ? `Finished on ${name} after ${j.seconds} s with exit code ${j.exit}.` : `Ended on ${name} after ${j.seconds} s: ${j.state}.`}${u.cpu != null ? ` Whole computer meanwhile: processor ${u.cpu}% on average, memory up to ${u.memoryGB} GB${u.gpu != null ? `, graphics ${u.gpu}%` : ''}.` : ''}\n\nOutput:\n${cut(j.out.trim(), 20000) || '(none)'}`; }
   // Waits for a command however long it takes, through short breaks in the network.
   async until(link, id, ms = Infinity) { const end = Date.now() + ms; let bad = 0; for (;;) { try { const j = await link.post('/job', { id, wait: Math.max(0, Math.min(20000, end - Date.now())) }); bad = 0; if (j.state !== 'running' || Date.now() >= end) return j; } catch (e) { if (e.status || ++bad > 5) throw e; await sleep(3000); } } }
-  later(chat, name, depth, work) { work.then(t => t && this.hub.arrive(chat.id, { title: name, depth, ...t }), e => this.hub.arrive(chat.id, { title: name, depth, text: `It stopped: ${e.message}` })).catch(() => {}); }
+  later(chat, name, depth, by, work) { work.then(t => t && this.hub.arrive(chat.id, { title: name, depth, by, ...t }), e => this.hub.arrive(chat.id, { title: name, depth, by, text: `It stopped: ${e.message}` })).catch(() => {}); }
   stopChat(id) { for (const j of this.jobs.values()) if (j.chat === id) { j.quiet = true; j.stop(); } }
   async stop(computer, id) { const j = [...this.jobs.values()].find(j => j.computer === computer && j.id === id); if (j) await j.stop(); }
   track(chat, computer, link, j) { const key = `${computer}:${j.id}`; const t = { chat: chat.id, computer, id: j.id, command: j.command, stop: () => link.post('/stop', { id: j.id }).catch(() => {}) }; this.jobs.set(key, t); this.tell(); t.end = () => { if (this.jobs.delete(key)) this.tell(); }; return t; }
 
   async tool(chat, name, a) {
-    const depth = (this.hub.state(chat.id).turn?.job.depth ?? 0) + 1;
+    const depth = (this.hub.state(chat.id).turn?.job.depth ?? 0) + 1, by = this.hub.state(chat.id).turn?.job.from;
     if (name === 'list') { await this.refresh(); return JSON.stringify({ computers: this.s.list.map(c => { const s = this.seen.get(c.id); return { name: c.name, ...(s.online ? s.info : { reachable: false, last_known: s.info?.system }) }; }), this_computer: { ...(await (this.here ||= new Worker(this.dir)).info()), folder: undefined, running: undefined } }, null, 1); }
-    if (name === 'test') return this.test(chat, a, depth); const c = this.find(a.computer);
+    if (name === 'test') return this.test(chat, a, depth, by); const c = this.find(a.computer);
     if (name === 'run') {
       await this.may(chat, c, `run a command on ${c.name}`, `${a.command}${a.folder ? `\n\nIn: ${a.folder}` : ''}`); const seconds = a.seconds || 600; const j = await this.on(c, l => l.post('/run', { command: a.command, folder: a.folder, seconds })); const link = this.link(c); const t = this.track(chat, c.id, link, j);
       let r; try { r = await this.until(link, j.id, 45000); } catch (e) { t.end(); throw e; } if (r.state !== 'running') { t.end(); return this.report(c.name, r); }
-      this.later(chat, c.name, depth, this.until(link, j.id).then(r => t.quiet ? null : { text: `$ ${a.command}\n\n${this.report(c.name, r)}` }).finally(t.end)); return `${this.report(c.name, r)}\n\nThe rest arrives here as a new message when it ends, at the latest ${seconds} s after its start${r.waiting ? ', or when nobody there allows it within ten minutes' : ''}. Do other work or end your turn; do not wait for it.`;
+      this.later(chat, c.name, depth, by, this.until(link, j.id).then(r => t.quiet ? null : { text: `$ ${a.command}\n\n${this.report(c.name, r)}` }).finally(t.end)); return `${this.report(c.name, r)}\n\nThe rest arrives here as a new message when it ends, at the latest ${seconds} s after its start${r.waiting ? ', or when nobody there allows it within ten minutes' : ''}. Do other work or end your turn; do not wait for it.`;
     }
     if (name === 'check') return this.report(c.name, await this.on(c, l => l.post('/job', { id: a.job })));
     if (name === 'stop') { await this.on(c, l => l.post('/stop', { id: a.job })); return 'Stopped.'; }
@@ -103,14 +103,14 @@ class Computers {
   under(dir, rel) { if (!rel) return dir; const f = path.resolve(dir, rel); if (/[:\0]/.test(rel) || !f.startsWith(path.resolve(dir) + path.sep)) throw new Error('A file with an unusable name was left out.'); return f; }
 
   // --- the same test on several computers ------------------------------------------------------------------------
-  async test(chat, a, depth) {
+  async test(chat, a, depth, by) {
     const key = path.resolve(chat.cwd).toLowerCase(); const saved = this.s.tests[key]?.[slug(a.name)]; const given = Object.fromEntries(Object.entries(a).filter(([, v]) => v !== undefined)); const t = { seconds: 60, pictures: [], collect: [], ...saved, ...given }; if (!t.start) throw new Error('Say how the game starts (start). It is remembered under this name for the next time.'); if (t.frame_rate) try { new RegExp(t.frame_rate); } catch { throw new Error('frame_rate is not a valid pattern.'); }
     const folder = t.folder ? this.mine(chat, t.folder) : null; if (folder && !fs.existsSync(folder)) throw new Error(`There is no ${folder}.`); if (folder && !fs.statSync(folder).isDirectory()) throw new Error('folder must be a folder.');
     let who = t.computers; if (!who?.length) { await this.refresh(); who = [HERE, ...this.s.list.filter(c => this.seen.get(c.id)?.online).map(c => c.name)]; } const on = [...new Set(who.map(w => String(w).trim().toLowerCase() === HERE ? null : this.find(w)))];
     const cmd = c => (c && this.seen.get(c.id)?.info?.platform === 'darwin' && t.start_mac) || t.start; for (const c of on) if (c) { const s = await this.look(c); if (!s.online) throw new Error(`${c.name} cannot be reached: ${s.error}`); }
     for (const c of on) await this.may(chat, c, `test "${t.name}" on ${c?.name || HERE}`, `${folder && c ? `Copies ${folder} there (only what changed)\n` : ''}${cmd(c)}\nRuns up to ${t.seconds} s${t.pictures.length ? `, pictures of the screen after ${t.pictures.join(', ')} s` : ''}${t.collect.length ? `\nBrings back ${t.collect.join(', ')}` : ''}`);
     (this.s.tests[key] ||= {})[slug(t.name)] = t; this.hub.store.save(); const out = path.join(this.dir, 'tests', `${slug(t.name)}-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}`); const group = { quiet: false };
-    this.later(chat, `Test "${t.name}"`, depth, Promise.all(on.map(c => this.one(chat, c, t, cmd(c), folder, path.join(out, slug(c?.name || HERE)), group).catch(e => ({ name: c?.name || HERE, error: e.message })))).then(l => group.quiet ? null : this.compare(t, l, out)));
+    this.later(chat, `Test "${t.name}"`, depth, by, Promise.all(on.map(c => this.one(chat, c, t, cmd(c), folder, path.join(out, slug(c?.name || HERE)), group).catch(e => ({ name: c?.name || HERE, error: e.message })))).then(l => group.quiet ? null : this.compare(t, l, out)));
     return `Started on ${on.map(c => c?.name || HERE).join(', ')}. The comparison arrives here as a new message when all have ended. End your turn when you have nothing else to do.`;
   }
   async one(chat, c, t, command, folder, out, group) {
