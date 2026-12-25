@@ -49,7 +49,7 @@ async function start() {
   win.webContents.session.setPermissionRequestHandler((_, p, cb) => cb(p === 'clipboard-sanitized-write'));
   let stuck = false; win.on('unresponsive', () => { stuck = true; }); win.on('responsive', () => { stuck = false; });
   win.on('close', e => {
-    const busy = hub.list().filter(c => c.busy); // the window asks in a card of its own; only a window that hangs cannot
+    const busy = hub.list().filter(c => c.busy || c.queued); // queued: also what waits to be tried again after the disk was full; the window asks in a card of its own; only a window that hangs cannot
     if (busy.length && !sure && !win.webContents.isCrashed() && !stuck) { e.preventDefault(); if (win.isMinimized()) win.restore(); win.show(); win.focus(); win.webContents.send('event', { type: 'quit', chats: busy.map(c => ({ title: c.title, helper: !!c.parent })) }); return; }
     if (!win.isMaximized() && !win.isMinimized()) hub.store.data.settings.bounds = win.getBounds();
   });

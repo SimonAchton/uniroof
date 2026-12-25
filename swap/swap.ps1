@@ -83,25 +83,29 @@ function Wait-Up([string]$version) {
     $m = Get-Main; $miss = ''
     if (-not $m) { $miss = 'it does not run' } elseif ([Uniroof.Win]::Window($m.ProcessId) -eq [IntPtr]::Zero) { $miss = 'it has no window' }
     elseif ($listened -and -not (Test-Listens $m.ProcessId)) { $miss = "port $Port is not open" } elseif ($version -and (Get-Version $Folder) -ne $version) { $miss = 'it is another version' }
-    if ($miss) { $since = $null } elseif ($null -eq $since -or $was -ne $m.ProcessId) { $since = Get-Date; $was = $m.ProcessId }
-    elseif (((Get-Date) - $since).TotalSeconds -ge 10) { if (-not $listened -or -not $version) { return '' }; $a = Get-Answer $Folder @('port', "$Port"); if ($a -eq 'up') { return '' }; $miss = "port $Port gives $a"; $since = $null }
+    if ($miss) { $since = $null } elseif ($null -eq $since -or $was -ne $m.ProcessId) { $since = Get-Date; $was = $m.ProcessId; $miss = 'it is not up for ten seconds yet' }
+    elseif (((Get-Date) - $since).TotalSeconds -lt 10) { $miss = 'it is not up for ten seconds yet' }
+    else { if (-not $listened -or -not $version) { return '' }; $a = Get-Answer $Folder @('port', "$Port"); if ($a -eq 'up') { return '' }; $miss = "port $Port gives $a"; $since = $null }
     Start-Sleep -Seconds 1
   }
   return $miss
 }
+function Use-Folder([string]$dir) { $script:Folder = $dir; $script:exe = Join-Path $dir 'Uniroof.exe' }
 function Restore-Old([string]$why) {
-  Write-Step "Going back to the old version: $why"
+  $where = ''; Write-Step "Going back to the old version: $why"
   if ($script:swapped) { # the new one is ended first; it was started a moment ago by this script
     $m = Get-Main; if ($m) { $w = [Uniroof.Win]::Window($m.ProcessId); if ($w -ne [IntPtr]::Zero) { [Uniroof.Win]::Close($w) }; $t = (Get-Date).AddSeconds(15); while ((Get-Main) -and (Get-Date) -lt $t) { Start-Sleep -Milliseconds 500 } }
     foreach ($p in Get-All) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }; Start-Sleep -Seconds 1
-    Move-Folder $Folder "$Folder-failed-$stamp"; Write-Step "The new version was put aside: $Folder-failed-$stamp"
   }
-  if (-not (Test-Path -LiteralPath $Folder)) { Move-Folder $old $Folder; Write-Step 'The old version has its place again.' }
-  for ($i = 0; $i -lt 2; $i++) { if (-not (Get-Main)) { Start-Uniroof }; Write-Step 'The old version was started.'; $miss = Wait-Up ''; if (-not $miss) { Stop-Here 'old version (it runs again as before)' 3 }; Write-Step "Not up: $miss" }
-  Stop-Here "not running: the old version is in its place, but $miss" 4
+  try {
+    if ($script:swapped) { Move-Folder $Folder "$Folder-failed-$stamp"; $script:swapped = $false; Write-Step "The new version was put aside: $Folder-failed-$stamp" }
+    if (-not (Test-Path -LiteralPath $Folder)) { Move-Folder $old $Folder; Write-Step 'The old version has its place again.' }
+  } catch { Write-Step "The old version cannot have its place again ($($_.Exception.Message)). It is started from where it is: $old"; $where = ", but from $old"; Use-Folder $old }
+  for ($i = 0; $i -lt 2; $i++) { if (-not (Get-Main)) { Start-Uniroof; Write-Step 'The old version was started.' }; $miss = Wait-Up ''; if (-not $miss) { Stop-Here "old version (it runs again as before$where)" 3 }; Write-Step "Not up: $miss" }
+  Stop-Here "not running: the old version is in $Folder, but $miss" 4
 }
 
-$closed = $false; $swapped = $false; $listened = $false; $lock = $null
+$asked = $false; $old = ''; $swapped = $false; $listened = $false; $lock = $null
 try {
   # --- 1: checks
   $me = Get-Process -Id $PID; $dataFolder = $Data; if (-not $Data) { $dataFolder = Join-Path $env:USERPROFILE '.uniroof'; if (-not (Test-Path -LiteralPath $dataFolder) -and (Test-Path -LiteralPath (Join-Path $env:USERPROFILE '.switchboard'))) { $dataFolder = Join-Path $env:USERPROFILE '.switchboard' } }
@@ -135,14 +139,14 @@ try {
     Start-Sleep -Seconds $Delay; $until = (Get-Date).AddMinutes($WaitMinutes); $told = $null
     while ($m = Get-Main) {
       if ((Get-Date) -ge $until) { Stop-Here "nothing changed: Uniroof did not close within $WaitMinutes minutes. A chat still works there, or waits for an answer; its window now shows the question about that" 2 }
-      $w = [Uniroof.Win]::Window($m.ProcessId); if ($w -ne [IntPtr]::Zero) { [Uniroof.Win]::Close($w) }
+      $w = [Uniroof.Win]::Window($m.ProcessId); $asked = $true; if ($w -ne [IntPtr]::Zero) { [Uniroof.Win]::Close($w) } # from here on it may be gone
       if ($null -eq $told -or ((Get-Date) - $told).TotalMinutes -ge 5) { Write-Step $(if ($told) { 'Still open: a chat works there. Asked again, every 20 seconds.' } else { 'Uniroof was asked to close.' }); $told = Get-Date }
       $t = (Get-Date).AddSeconds(20); while ((Get-Main) -and (Get-Date) -lt $t) { Start-Sleep -Milliseconds 500 }
     }
-    $closed = $true; $t = (Get-Date).AddSeconds(60); while (($left = @(Get-All)).Count -and (Get-Date) -lt $t) { Start-Sleep -Milliseconds 500 }
+    $t = (Get-Date).AddSeconds(60); while (($left = @(Get-All)).Count -and (Get-Date) -lt $t) { Start-Sleep -Milliseconds 500 }
     if ($left.Count) { Restore-Old ('programs of it still run: ' + (($left | Select-Object -First 5 | ForEach-Object { $_.Name }) -join ', ')) }; Write-Step 'Uniroof is closed.'
   }
-  $closed = $true
+  $asked = $true
   # --- 3: a copy of the data
   $copy = "$dataFolder-before-$stamp"; robocopy $dataFolder $copy /E /XJ /R:3 /W:2 /MT:8 /NFL /NDL /NJH /NJS /NP | Out-Null; if ($LASTEXITCODE -ge 8) { Restore-Old "the data folder could not be copied ($LASTEXITCODE)" }; Write-Step "The data folder was copied to $copy"
   # --- 4: the new one in its place
@@ -153,6 +157,11 @@ try {
   Stop-Here "new version $version (window$(if ($listened) { ", port $Port" }) and version checked)" 0
 } catch {
   $why = "$($_.Exception.Message) (line $($_.InvocationInfo.ScriptLineNumber))"
-  if (-not $closed) { Stop-Here "nothing changed: $why" 2 }
-  try { Restore-Old $why } catch { Stop-Here "not running: $($_.Exception.Message). Old version: $old, new version: $New or $Folder" 4 }
+  if (-not $asked) { Stop-Here "nothing changed: $why" 2 }
+  try { Restore-Old $why } catch { # last: the old one is started from where it is, and only looked for by its path
+    $why = $_.Exception.Message; $runs = { @(Get-Process Uniroof -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe }) }
+    if ($old -and (Test-Path -LiteralPath $old)) { & $runs | Stop-Process -Force -ErrorAction SilentlyContinue; Use-Folder $old }
+    for ($i = 0; $i -lt 2; $i++) { if (-not (& $runs).Count) { Start-Uniroof; Write-Step "The old version was started from $Folder" }; Start-Sleep -Seconds 10 }
+    if ((& $runs).Count) { Stop-Here "old version (it runs from $Folder; its window and port could not be checked: $why)" 3 }; Stop-Here "not running: $why. Old version: $Folder" 4
+  }
 }
