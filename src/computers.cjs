@@ -1,6 +1,6 @@
 'use strict';
 // The user's other computers: which are paired, what a chat may do on them, and the same game test on several at once. The connection itself is computer.cjs.
-const fs = require('node:fs'); const path = require('node:path'); const os = require('node:os'); const { Host, Remote, Worker, identity, find, addresses, level, T, broken, fail } = require('./computer.cjs');
+const fs = require('node:fs'); const path = require('node:path'); const os = require('node:os'); const { Host, Remote, Worker, identity, find, addresses, level, T, broken, fail, whole } = require('./computer.cjs');
 const sleep = ms => new Promise(r => setTimeout(r, ms)); const HERE = 'this computer'; const slug = s => String(s).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'test'; const cut = (s, n) => s.length > n ? '…' + s.slice(-n) : s;
 const glob = g => new RegExp('^' + String(g).replace(/\\/g, '/').replace(/^\.\//, '').replace(/[.+^${}()|[\]]/g, '\\$&').replace(/\*\*\/|\*\*|\*|\?/g, m => m === '**/' ? '(?:.*/)?' : m === '**' ? '.*' : m === '*' ? '[^/]*' : '[^/]') + '$', 'i');
 async function each(list, n, fn) { const todo = [...list]; await Promise.all(Array.from({ length: n }, async () => { while (todo.length) try { await fn(todo.shift()); } catch (e) { todo.length = 0; throw e; } })); }
@@ -8,6 +8,14 @@ async function each(list, n, fn) { const todo = [...list]; await Promise.all(Arr
 function frames(text, own) {
   const l = []; const res = own ? [new RegExp(own, 'gi')] : [/(\d+(?:\.\d+)?)\s*fps\b/gi, /\b(?:fps|frame ?rate)\b[^\d\n]{0,12}(\d+(?:\.\d+)?)(?!\s*ms)/gi]; for (const re of res) for (const m of text.matchAll(re)) { const v = Number(m[1]); if (v > 0 && v < 2000) l.push(v); } if (!l.length) return null;
   l.sort((a, b) => a - b); return { average: Math.round(l.reduce((a, b) => a + b) / l.length * 10) / 10, low: Math.round(l[Math.floor(l.length * .01)] * 10) / 10, count: l.length };
+}
+// A saved command, checked before anything is done with it.
+const sound = t => !!t && typeof t === 'object' && /^[\w-]{8,64}$/.test(t.key) && ['key', 'chat', 'computer', 'command'].every(k => typeof t[k] === 'string') && ['asked', 'until', 'seconds'].every(k => Number.isFinite(t[k])) && ['id', 'folder'].every(k => t[k] == null || typeof t[k] === 'string') && ['sent', 'depth'].every(k => t[k] == null || Number.isFinite(t[k])) && (t.by == null || typeof t.by === 'object');
+// The saved list. Each command has its own line, so that one that is damaged does not take the others with it.
+function saved(text) {
+  let l, broken; try { l = JSON.parse(text); } catch { /* line by line */ } const bad = [];
+  if (!Array.isArray(l)) { broken = true; l = []; for (const x of text.split('\n').map(x => x.trim().replace(/,$/, ''))) if (x && x !== '[' && x !== ']') try { l.push(JSON.parse(x)); } catch { bad.push(x); } }
+  for (const x of l) if (!sound(x)) bad.push(JSON.stringify(x)); return { list: l.filter(sound), bad, damaged: broken || bad.length > 0 };
 }
 // This computer, with the same questions and answers as a paired one, so a test can include it.
 class Here {
@@ -19,13 +27,15 @@ class Here {
 
 class Computers {
   constructor(hub, dir, picture = b => ({ data: b, ext: '.png', type: 'image/png' })) {
-    Object.assign(this, { hub, picture, dir: path.join(dir, 'computers') }); this.links = new Map(); this.seen = new Map(); this.jobs = new Map(); this.copies = new Set(); this.seeks = new Map(); this.file = path.join(this.dir, 'jobs.json'); this.s = hub.store.data.settings.computers ||= {}; this.s.list ||= []; this.s.tests ||= {};
-    hub.on('turn-end', (c, r) => { if (r.stopped) this.stopChat(c.id); }); hub.on('closed', id => this.stopChat(id));
+    Object.assign(this, { hub, picture, dir: path.join(dir, 'computers') }); this.links = new Map(); this.seen = new Map(); this.jobs = new Map(); this.copies = new Set(); this.seeks = new Map(); this.file = path.join(this.dir, 'jobs.json'); this.troubles = {}; this.s = hub.store.data.settings.computers ||= {}; this.s.list ||= []; this.s.tests ||= {};
+    hub.on('turn-end', (c, r) => { if (r.stopped) this.stopChat(c.id); }); hub.on('closed', id => this.stopChat(id, true));
   }
   get me() { return this._me ||= identity(this.dir); }
   tell() { this.hub.emit('event', { type: 'computers', state: this.state() }); }
+  // Something the user has to know, shown in the window with the computers and once as a short message. No text: it is over.
+  trouble(kind, text) { if ((this.troubles[kind] || '') === (text || '')) return; if (text) { this.troubles[kind] = text; console.error(text); this.hub.emit('event', { type: 'used', text: text.replace(/\.$/, '') }); } else delete this.troubles[kind]; this.tell(); }
   state() {
-    const h = this.host; return { list: this.s.list.map(c => ({ ...c, ...this.seen.get(c.id), jobs: [...this.jobs.values()].filter(j => j.computer === c.id).map(j => ({ id: j.id || j.name, command: j.command, note: j.link && (j.ends ? 'Stopping' : !j.id ? j.link.down ? 'Not started yet: the line is down, Uniroof keeps trying' : 'Starting' : j.link.down ? 'The line is down; it goes on there' : undefined) })) })),
+    const h = this.host; return { trouble: Object.values(this.troubles).join(' ') || undefined, list: this.s.list.map(c => ({ ...c, ...this.seen.get(c.id), jobs: [...this.jobs.values()].filter(j => j.computer === c.id && !j.told).map(j => ({ id: j.id || j.name, command: j.command, note: j.link && (j.halted === false ? 'Not sure that it was stopped: it may still run there' : j.ends ? 'Stopping' : !j.id ? j.link.down ? 'Not started yet: the line is down, Uniroof keeps trying' : 'Starting' : j.link.down ? 'The line is down; it goes on there' : undefined) })) })),
       host: { on: !!h, port: h?.port, error: this.hostError, code: h?.open?.text, until: h?.open?.until, addresses: h ? addresses().map(a => a.address) : [], folder: h?.worker.root, guests: h?.guests.map(g => ({ id: g.id, name: g.name, may: level(g.may), paused: h.paused.has(g.id) })) || [], views: h ? [...h.views].map(({ guest, name, kind, peek }) => ({ guest, name, kind, peek })) : [], asking: h ? [...h.asking.values()].map(({ id, name, guest, command, folder }) => ({ id, name, guest, command, folder })) : [], running: h?.worker.running().map(j => ({ ...j, by: h.guests.find(g => g.id === j.by)?.name })) || [] } };
   }
 
@@ -42,7 +52,7 @@ class Computers {
   // --- the others, used by this one ------------------------------------------------------------------------------
   get(id) { const c = this.s.list.find(c => c.id === id); if (!c) throw new Error('That computer is no longer paired.'); return c; }
   link(c) {
-    let l = this.links.get(c.id); if (l) { Object.assign(l, { address: c.address, port: c.port || l.port }); return l; } l = new Remote(this.me, c); this.links.set(c.id, l);
+    let l = this.links.get(c.id); if (l) { Object.assign(l, { address: c.address, port: c.port || l.port, name: c.name }); return l; } l = new Remote(this.me, c); l.name = c.name; this.links.set(c.id, l);
     l.lost = () => this.seek(c); l.back = () => { this.seen.set(c.id, { ...this.seen.get(c.id), online: true }); this.tell(); }; return l;
   }
   // Looks on the network whether a computer has another address now. soft: not more than every 20 s, for things that are tried again and again.
@@ -65,7 +75,8 @@ class Computers {
     try { const p = await r.pair(code, os.hostname().replace(/\.local$/, '')); let name = p.name; for (let n = 2; this.s.list.some(c => c.id !== p.id && c.name.toLowerCase() === name.toLowerCase()); n++) name = `${p.name} ${n}`; this.s.list = [...this.s.list.filter(c => c.id !== p.id), { ...p, name, trust: 'ask' }]; this.hub.store.save(); await this.look(this.get(p.id)); this.tell(); } finally { r.close(); }
   }
   set(id, patch) { const c = this.get(id); if ('name' in patch) { const n = String(patch.name).trim().slice(0, 40); if (!n) return; if (n.toLowerCase() === HERE || this.s.list.some(x => x !== c && x.name.toLowerCase() === n.toLowerCase())) throw new Error('That name is already used.'); c.name = n; } if ('trust' in patch) c.trust = patch.trust === 'always' ? 'always' : 'ask'; this.hub.store.save(); this.tell(); }
-  async remove(id) { const c = this.get(id); for (const j of this.jobs.values()) if (j.computer === id) { j.quiet = true; this.keep(j); } this.link(c).post('/bye', {}, { ms: 4000 }).catch(() => {}).finally(() => { this.links.get(id)?.close(); this.links.delete(id); }); this.s.list = this.s.list.filter(x => x !== c); this.seen.delete(id); this.hub.store.save(); this.tell(); }
+  // Goodbye ends there what this computer started. What has not been sent yet is not sent any more.
+  async remove(id) { const c = this.get(id); const bye = this.link(c).post('/bye', {}, { ms: 4000 }).then(() => true, () => false); for (const j of this.jobs.values()) if (j.computer === id && j.key) { j.quiet = j.ends = true; if (j.id || j.sent) { j.halted = undefined; j.halting = bye.then(ok => { j.halted = ok; }); } } else if (j.computer === id) j.stop(); this.keep(); bye.finally(() => { this.links.get(id)?.close(); this.links.delete(id); }); this.s.list = this.s.list.filter(x => x !== c); this.seen.delete(id); this.hub.store.save(); this.tell(); }
 
   // --- for the chats ---------------------------------------------------------------------------------------------
   find(ref) { const r = String(ref).trim().toLowerCase(); const l = this.s.list.filter(c => c.id === r || c.name.toLowerCase() === r); if (l.length !== 1) throw new Error(`No paired computer is called "${ref}". ${this.s.list.length ? 'Paired: ' + this.s.list.map(c => c.name).join(', ') + '.' : 'None is paired yet: the user does that under Usage, Computers.'}`); return l[0]; }
@@ -94,24 +105,40 @@ class Computers {
   // Its key makes sure that it starts once, however often the request has to be sent.
   open(chat, link, computer, v) {
     const key = require('node:crypto').randomUUID(), asked = Date.now(); const t = { key, name: 'start-' + key.slice(0, 8), chat: chat.id, computer, asked, until: asked + T.start + v.seconds * 1000 + T.after, ...v };
-    this.hold(t, link); this.keep(t); this.tell(); return t;
+    this.hold(t, link); if (computer !== 'here' && !this.keep()) { this.jobs.delete(key); throw this.unsaved(); } this.tell(); return t;
   }
-  hold(t, link) { Object.defineProperty(t, 'link', { value: link }); for (const k of ['last', 'halting', 'halted', 'soon']) Object.defineProperty(t, k, { writable: true, value: undefined }); this.jobs.set(t.key, t); } // these are not saved
+  unsaved() { return new Error(`It was not started: this computer cannot write down the command, so it could be lost. ${Object.values(this.troubles).join(' ')}`); }
+  hold(t, link) { if (t.id) (link.ids ||= new Map()).set(t.id, t.key); Object.defineProperty(t, 'link', { value: link }); for (const k of ['last', 'halting', 'halted', 'soon', 'told']) Object.defineProperty(t, k, { writable: true, value: undefined }); this.jobs.set(t.key, t); } // these are not saved
+  // Saves the list. false: it could not be saved, so nothing new may start.
   keep() {
-    if (this.closed) return; const l = [...this.jobs.values()].filter(t => t.key && t.computer !== 'here').map(t => ({ ...t, by: t.by && { name: t.by.name, guest: t.by.guest, ask: t.by.ask, over: t.by.over } })); if (!l.length && !this.kept) return; this.kept = l.length;
-    try { fs.mkdirSync(this.dir, { recursive: true }); fs.writeFileSync(this.file + '.new', JSON.stringify(l), { mode: 0o600 }); fs.renameSync(this.file + '.new', this.file); } catch (e) { console.error(e.message); }
+    if (this.closed) return true; if (!this.load()) return false; const l = [...[...this.jobs.values()].filter(t => t.key && t.computer !== 'here').map(t => ({ ...t, by: t.by && { name: t.by.name, guest: t.by.guest, ask: t.by.ask, over: t.by.over } })), ...this.before.filter(t => !this.jobs.has(t.key))]; if (!l.length && !this.kept) return true;
+    try { fs.mkdirSync(this.dir, { recursive: true }); whole(this.file, `[${l.map(t => '\n' + JSON.stringify(t)).join(',')}\n]\n`); this.kept = l.length; this.trouble('save'); return true; } catch (e) { this.trouble('save', `The commands on other computers cannot be saved (${e.code || e.message}). When Uniroof ends now, their results may be lost.`); return false; }
   }
-  drop(t) { if (this.jobs.delete(t.key) && !this.closed) { this.keep(); this.tell(); } }
-  called(t) { return this.s.list.find(c => c.id === t.computer)?.name || HERE; }
+  // Reads the saved list once, before it is written for the first time. A damaged one is kept beside it, and what can be read goes on.
+  load() {
+    if (this.before) return true; let x; try { x = saved(fs.readFileSync(this.file, 'utf8')); } catch (e) { if (e.code === 'ENOENT') { this.before = []; return true; } this.trouble('read', `The saved commands on other computers cannot be read (${e.code || e.message}). Uniroof keeps trying.`); return false; }
+    let { list } = x; if (x.damaged) {
+      try { fs.copyFileSync(this.file, path.join(this.dir, `jobs-damaged-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.json`)); } catch (e) { this.trouble('read', `The saved commands on other computers are damaged and cannot be put aside (${e.code || e.message}).`); return false; }
+      try { const n = saved(fs.readFileSync(this.file + '.new', 'utf8')); list = [...new Map([...list, ...n.list].map(t => [t.key, t])).values()]; } catch { /* no newer one */ }
+      this.trouble('damaged', `The saved list of commands on other computers was damaged. ${list.length} could be read and go on${x.bad.length ? `, ${x.bad.length} could not` : ''}. The damaged list is kept in ${this.dir}.`);
+      for (const b of x.bad) { const get = k => { const m = new RegExp(`"${k}":("(?:[^"\\\\]|\\\\.)*")`).exec(b); try { return m && JSON.parse(m[1]); } catch { return null; } }; const key = get('key'); if (get('chat') && !list.some(t => t.key === key)) this.note(get('chat'), `The saved list of commands on other computers was damaged, so the result of one of this chat will not arrive${get('command') ? ': ' + cut(get('command'), 300) : '.'}`); }
+    }
+    this.trouble('read'); this.before = list; this.kept = list.length || (x.damaged ? 1 : 0); return true;
+  }
+  note(id, text) { try { this.hub.chat(id); this.hub.put(id, { kind: 'note', text }); } catch (e) { console.error(e.message); } } // for the user, without waking the chat
+  drop(t) {
+    if (!this.jobs.delete(t.key) || this.closed) return; this.keep(); this.tell(); if (t.quiet && t.halted === false && (!t.last || t.last.state === 'running')) this.note(t.chat, `It could not be confirmed that this command was stopped on ${this.called(t)}, so it may still run there: ${cut(t.command, 300)}`);
+  }
+  called(t) { return this.s.list.find(c => c.id === t.computer)?.name || t.link?.name || HERE; }
   async start(t) {
-    const l = t.link, name = this.called(t); const got = j => { t.id = j.id; t.last = j; this.keep(); this.tell(); if (t.ends) this.halt(t); return j; };
-    const run = () => l.post('/run', { command: t.command, folder: t.folder, seconds: t.seconds, key: t.key }, { agent: false, leave: () => { if (t.ends) return false; if (!t.sent) { t.sent = Date.now(); this.keep(); } } });
+    const l = t.link, name = this.called(t); const got = j => { t.id = j.id; t.last = j; (l.ids ||= new Map()).set(j.id, t.key); this.keep(); this.tell(); if (t.ends) this.halt(t); return j; };
+    const run = () => l.post('/run', { command: t.command, folder: t.folder, seconds: t.seconds, key: t.key }, { agent: false, leave: () => { if (t.ends) return false; if (!t.sent) { t.sent = Date.now(); if (!this.keep()) { t.sent = undefined; throw this.unsaved(); } } } });
     if (t.computer === 'here') { if (t.ends) throw new Error('It was stopped before it began.'); return got(await run()); }
     try {
       return await l.steady(async () => {
         const late = Date.now() > t.asked + T.start; if (!t.sent) { if (t.ends) throw new Error('It was stopped before it began.'); if (late) throw new Error(`It was not started: ${name} could not be reached for ${Math.round(T.start / 60000)} minutes.`); return got(await run()); }
         const i = await l.post('/info'); // it left, but no answer came: it may be running there
-        if (!i.can?.keys) return got(await this.guess(t, i, name)); if (!t.ends && !late) return got(await run());
+        if (!i.can?.keys) throw this.unclear(t, i, name); if (!t.ends && !late) return got(await run());
         return got(await l.post('/job', { key: t.key }).catch(async e => { if (e.status !== 404) throw e; await l.post('/stop', { key: t.key }); throw new Error(`It was not started: the line to ${name} was gone for too long.`); })); // stopped too, so that it cannot begin after this was said
       }, { over: w => t.sent ? t.quiet || w > T.after && Date.now() > t.until : t.ends || w > T.start });
     } catch (e) {
@@ -119,10 +146,10 @@ class Computers {
       throw new Error(t.sent ? `The line to ${name} broke while the command was sent and did not come back, so it is not known whether it ran there. Look there before you start it again.` : `It was not started: ${name} could not be reached for ${Math.round(T.start / 60000)} minutes. ${e.message}`);
     }
   }
-  // An older version there does not know keys, so the command is not sent a second time. It is found by its text, if it still runs.
-  async guess(t, info, name) {
-    const known = new Set([...this.jobs.values()].filter(x => x.computer === t.computer).map(x => x.id)); const l = []; for (const j of info.running || []) if (j.command === t.command && !known.has(j.id)) try { l.push(await t.link.post('/job', { id: j.id, wait: 0 })); } catch (e) { if (!e.status) throw e; }
-    if (l.length === 1) return l[0]; throw fail(409, `The line to ${name} broke just when the command was sent. The older Uniroof there cannot tell whether it arrived, so it was not sent again. ${l.length ? `Several with this text run there: ${l.map(j => j.id).join(', ')}.` : 'It is not running there now: it never began, or it has ended.'} Look there before you start it again.`);
+  // An older version there does not know keys, so the command is not sent a second time. One with the same text there may belong to another chat, so it is only named.
+  unclear(t, info, name) {
+    const l = (info.running || []).filter(j => j.command === t.command).map(j => j.id);
+    return fail(409, `The line to ${name} broke just when the command was sent. The older Uniroof there cannot tell whether it arrived, so it was not sent again. ${l.length ? `Running there with the same text: ${l.join(', ')}. That can be this one or one of another chat.` : 'It is not running there now: it never began, or it has ended.'} Look there before you start it again.`);
   }
   // One open question for minutes: the other side answers the moment the command ends. In between nothing is sent.
   async follow(t) {
@@ -131,32 +158,44 @@ class Computers {
       const at = Date.now(), left = T.soon - (at - t.asked), wait = left > 0 ? left : T.wait; let j;
       try { j = await l.steady(() => l.post('/job', { id: t.id, key: t.key, wait }, { agent: l.waits, ms: wait + T.answer }), { over: w => t.quiet || w > T.after && Date.now() > t.until }); }
       catch (e) { if ([404, 410].includes(e.status)) throw gone(); if (!broken(e)) throw e; throw new Error(`The line to ${name} is gone, and the time limit of the command has passed. What became of it is not known. When ${name} is back, computer_check with job ${t.id} may still show it.`); }
-      if (j.command !== t.command) throw gone(); t.last = j; if (j.state !== 'running') return j; if (Date.now() - t.asked >= T.soon) t.soon?.(); if (Date.now() - at < Math.min(wait, 1000)) await sleep(1000);
+      if (j.command !== t.command || l.ids.get(t.id) !== t.key) throw gone(); /* an older version counts from 1 again after its restart */ t.last = j; if (j.state !== 'running') return j; if (Date.now() - t.asked >= T.soon) t.soon?.(); if (Date.now() - at < Math.min(wait, 1000)) await sleep(1000);
     }
   }
-  // Ends a command there, also when the line is down now: then as soon as it is back, even after a restart here.
+  // Ends a command there, also when the line is down now: then as soon as it is back, even after a restart here. halted: true when that computer took the
+  // stop or does not have the command any more, false when it stays open whether it still runs.
   halt(t) {
     if (!t.ends) { t.ends = true; this.keep(); this.tell(); } if (t.computer === 'here') { if (t.id) t.link.post('/stop', { id: t.id }).catch(() => {}); return; }
-    if ((t.id || t.sent) && !(t.halting && t.halted === undefined)) t.halted = undefined, t.halting = t.link.steady(async () => { const { id } = t; const say = () => t.link.post('/stop', { id: t.id, key: t.key }); try { await say(); } catch (e) { if (e.status !== 404 || id || !t.id) throw e; await say(); } }, { over: w => w > T.after && Date.now() > t.until }).then(() => { t.halted = true; }, e => { t.halted = !broken(e); }); return t.halting;
+    if ((t.id || t.sent) && !(t.halting && t.halted === undefined)) t.halted = undefined, t.halting = t.link.steady(async () => { const { id } = t; const say = () => t.link.post('/stop', { id: t.id, key: t.key }); try { await say(); } catch (e) { if (e.status !== 404 || id || !t.id) throw e; await say(); } }, { over: w => w > T.after && Date.now() > t.until }).then(() => { t.halted = true; }, e => { t.halted = e.status === 410 || e.status === 404 && !!t.id; this.tell(); }); return t.halting;
   }
+  // Whether a command has really ended there. null: the line is down.
+  async ended(c, ref) { try { return (await this.near(c, l => l.post('/job', { ...ref, wait: T.end }, { agent: l.waits, ms: T.end + T.answer }))).state !== 'running'; } catch (e) { if ([404, 410].includes(e.status)) return true; if (broken(e)) return null; throw e; } }
   // The whole way of a command. Its place in the list is kept until a stop has arrived there too.
   async whole(t) { try { const j = t.id ? null : await this.start(t); return j && j.state !== 'running' ? j : await this.follow(t); } finally { if (t.quiet) await t.halting; } }
   send(t, work) { // its result as a message to the chat
-    const tell = text => { if (t.quiet || this.closed) return; this.hub.arrive(t.chat, { title: this.called(t), depth: t.depth, by: t.by, text: `$ ${t.command}\n\n${t.test ? `This belonged to the test "${t.test}". Uniroof was closed meanwhile, so there is no comparison, only this.\n\n` : ''}${text}` }); };
-    return work.then(j => tell(this.report(this.called(t), j)), e => tell(e.message)).catch(e => console.error(e)).finally(() => this.drop(t));
+    const more = t.test ? `This belonged to the test "${t.test}". Uniroof was closed meanwhile, so there is no comparison, only this.\n\n` : '';
+    return work.then(j => this.report(this.called(t), j), e => e.message).then(text => this.deliver(t, `$ ${t.command}\n\n${more}${text}`)).catch(e => console.error(e));
+  }
+  // Once: the message has a name made from the key, and the chat takes each name only once. The command stays in the list until the chat has read it.
+  async deliver(t, text) {
+    while (!t.quiet && !this.closed) {
+      try { this.hub.arrive(t.chat, { title: this.called(t), depth: t.depth, by: t.by, text, key: 'job-' + t.key, taken: () => this.drop(t) }); this.trouble('give'); if (this.jobs.has(t.key)) { t.told = true; this.tell(); } return; }
+      catch (e) { this.trouble('give', `A result from ${this.called(t)} could not be given to its chat yet (${e.code || e.message}). Uniroof keeps trying.`); await sleep(T.most); }
+    }
+    this.drop(t);
   }
   // After a start of Uniroof: goes on with what was running when it ended.
   resume() {
-    let l = []; try { l = JSON.parse(fs.readFileSync(this.file, 'utf8')); } catch { return; } this.kept = l.length; const me = this;
-    for (const t of l) {
+    if (this.closed) return; if (!this.load()) { setTimeout(() => this.resume(), T.most).unref?.(); return; } const l = this.before; this.before = []; const me = this;
+    for (const t of l) try {
       const c = this.s.list.find(c => c.id === t.computer); if (!c || this.jobs.has(t.key)) continue; try { this.hub.chat(t.chat); } catch { t.quiet = true; }
       if (t.by) { const { name, guest, ask, over } = t.by; const g = () => { const h = me.host; return !over && h && !h.paused.has(guest) && h.guests.find(g => g.id === guest); }; t.by = { name, guest, get ask() { const x = g(); return ask || !x || level(x.may).chats !== 'full'; }, get over() { const x = g(); return !x || !['use', 'full'].includes(level(x.may).chats); } }; } // the computer whose message set this going may have been shut out since
-      this.hold(t, this.link(c)); if (t.quiet || t.ends) this.halt(t); if (t.quiet && !t.halting) { this.jobs.delete(t.key); continue; } this.send(t, this.whole(t));
-    }
+      this.hold(t, this.link(c)); const said = !t.quiet && this.hub.items?.(t.chat).find(i => i.id === 'job-' + t.key); if (said) { this.deliver(t, said.text); continue; } // it had arrived
+      if (t.quiet || t.ends) this.halt(t); if (t.quiet && !t.halting) { this.jobs.delete(t.key); continue; } this.send(t, this.whole(t));
+    } catch (e) { this.jobs.delete(t.key); this.trouble('entry', `A saved command could not be taken up again: ${e.message}`); }
     this.keep(); this.tell();
   }
   later(chat, name, depth, by, work) { work.then(t => t && this.hub.arrive(chat.id, { title: name, depth, by, ...t }), e => this.hub.arrive(chat.id, { title: name, depth, by, text: `It stopped: ${e.message}` })).catch(() => {}); }
-  stopChat(id) { for (const g of this.copies) if (g.chat === id) g.on = false; for (const j of this.jobs.values()) if (j.chat === id) { j.quiet = true; this.end(j); } }
+  stopChat(id, gone) { for (const g of this.copies) if (g.chat === id) g.on = false; for (const j of [...this.jobs.values()]) if (j.chat === id) { if (j.told && !gone) continue; j.quiet = true; if (j.told) this.drop(j); else this.end(j); } } // told: its result waits in the chat, which decides itself what happens to it
   end(j) { return j.stop ? j.stop() : this.halt(j); }
   job(computer, id) { return [...this.jobs.values()].find(j => j.computer === computer && (j.id === id || j.name === id)); }
   async stop(computer, id) { const j = this.job(computer, id); if (j) await Promise.race([this.end(j), sleep(5000)]); }
@@ -171,16 +210,28 @@ class Computers {
       this.send(t, work); return `${this.where(c, t)}\n\nThe rest arrives here as a new message when it ends, at the latest ${seconds} s after its start${t.last?.waiting ? ', or when nobody there allows it within ten minutes' : ''}. Gaps in the line are waited out, so do not start it again. Do other work or end your turn; do not wait for it.`;
     }
     if (name === 'check') { const t = this.job(c.id, a.job); if (t && !t.id) return this.where(c, t); try { return this.report(c.name, await this.near(c, l => l.post('/job', { id: t?.id || a.job }))); } catch (e) { if (t && broken(e)) return this.where(c, t); throw e; } }
-    if (name === 'stop') { const t = this.job(c.id, a.job); if (!t) { await this.near(c, l => l.post('/stop', { id: a.job })); return 'Stopped.'; } const done = await Promise.race([Promise.resolve(this.halt(t)).then(() => true), sleep(20000)]); return done ? 'Stopped.' : `The line to ${c.name} is down. It is stopped there as soon as the line is back.`; }
+    if (name === 'stop') {
+      const t = this.job(c.id, a.job); let ref = { id: a.job };
+      if (t) {
+        if (!await Promise.race([Promise.resolve(this.halt(t)).then(() => true), sleep(20000)])) return `The line to ${c.name} is down. It is stopped there as soon as the line is back.`; if (!t.id && !t.sent) return 'Stopped before it began.';
+        if (!t.halted) return `${c.name} could not confirm the stop, so the command may still run there. Look there, or check it again.`; ref = { id: t.id, key: t.key };
+      } else try { await this.near(c, l => l.post('/stop', ref)); } catch (e) { if (!broken(e)) throw e; return `The line to ${c.name} is down, so it is not known whether the stop arrived. The command may still run there. Try again later.`; }
+      const over = await this.ended(c, ref); return over ? 'Stopped.' : over === null ? `The stop arrived on ${c.name}, then the line broke, so its end is not confirmed yet.` : `The stop arrived on ${c.name}, but the command has not ended there yet (job ${ref.id || a.job}). Check it again before you count on it.`;
+    }
     if (name === 'send') { const from = this.mine(chat, a.from); const to = String(a.to || path.basename(from)).replace(/\\/g, '/'); await this.may(chat, c, `copy files to ${c.name}`, `${from}\n→ ${to} in its shared folder`); const r = await this.copying(chat, c, (l, on) => this.copy(l, from, to, on)); return `Copied ${r.sent} file${r.sent === 1 ? '' : 's'} (${(r.bytes / 1e6).toFixed(1)} MB) to ${to} on ${c.name}; ${r.same} were already the same.`; }
     if (name === 'fetch') {
-      const to = this.mine(chat, a.to || path.basename(a.from)); await this.may(chat, c, `copy files from ${c.name}`, `${a.from} in its shared folder\n→ ${to}`); return this.copying(chat, c, async (l, on) => { const all = await l.steady(() => l.post('/list', { path: a.from }), { over: w => !on() || w > T.meet }); if (!all.length) throw new Error(`There is nothing at ${a.from} on ${c.name}.`); await each(all, 4, f => { if (!on()) throw new Error('It was stopped.'); return l.fetch(f.path ? `${a.from}/${f.path}` : a.from, this.under(to, f.path), f.time, null, on); }); return `Copied ${all.length} file${all.length === 1 ? '' : 's'} to ${to}.`; });
+      const to = this.mine(chat, a.to || path.basename(a.from)); await this.may(chat, c, `copy files from ${c.name}`, `${a.from} in its shared folder\n→ ${to}`); return this.copying(chat, c, async (l, on) => { const all = await l.steady(() => l.post('/list', { path: a.from }), { over: w => !on() || w > T.meet }); if (!all.length) throw new Error(`There is nothing at ${a.from} on ${c.name}.`); await each(all, 4, f => { if (!on()) throw new Error('It was stopped.'); const f1 = this.under(to, f.path); return l.fetch(f.path ? `${a.from}/${f.path}` : a.from, f1, f.time, null, on, f.path ? () => { this.mine(chat, f1); this.within(to, f1); } : () => this.mine(chat, f1)); }); return `Copied ${all.length} file${all.length === 1 ? '' : 's'} to ${to}.`; });
     }
     if (name === 'screen') { await this.may(chat, c, `see the screen of ${c.name}`); const p = this.picture(await this.near(c, l => l.screen())); return { image: p.data.toString('base64'), type: p.type }; }
   }
   where(c, t) { // what is known of a command without asking there
     if (!t.id) return t.sent ? `The line to ${c.name} broke while the command was sent, so it is not known yet whether it runs there (${t.name}). Uniroof finds out as soon as the line is back; it starts only once.` : `Not started yet: ${c.name} cannot be reached at the moment (${t.name}). Uniroof keeps trying for ${Math.round(T.start / 60000)} minutes and starts it only once.`;
     return `${t.link.down ? `The line to ${c.name} is down at the moment; the command goes on there. Last known:\n\n` : ''}${this.report(c.name, t.last || { id: t.id, state: 'running', seconds: Math.round((Date.now() - t.asked) / 1000), out: '' })}`;
+  }
+  // A folder in the target may be a link that leads somewhere else: nothing is written through it.
+  within(dir, f) {
+    if (!fs.existsSync(dir)) return; let up = path.dirname(f); while (!fs.lstatSync(up, { throwIfNoEntry: false })) up = path.dirname(up); let real; try { real = fs.realpathSync.native(up); } catch { /* a link to nowhere */ }
+    const x = real && path.relative(fs.realpathSync.native(dir), real); if (real === undefined || x === '..' || x.startsWith('..' + path.sep) || path.isAbsolute(x)) throw new Error(`${up} is a link that leads out of ${dir}, so nothing was copied through it.`);
   }
   under(dir, rel) { if (!rel) return dir; const f = path.resolve(dir, rel); if (/[:\0]/.test(rel) || !f.startsWith(path.resolve(dir) + path.sep)) throw new Error('A file with an unusable name was left out.'); return f; }
 
@@ -198,7 +249,7 @@ class Computers {
   async one(chat, c, t, command, folder, out, group, depth, by) {
     const name = c?.name || HERE; const link = c ? this.link(c) : new Here(folder || chat.cwd); const base = c && folder ? `tests/${slug(t.name)}` : '.'; const wait = { chat: chat.id, computer: c?.id || 'here', id: slug(t.name) + Math.random(), command: `Test "${t.name}": copying`, stop: () => { group.quiet = true; } }; this.jobs.set(wait, wait); this.tell();
     try {
-      const copied = c && folder ? await this.copy(link, folder, base, () => !group.quiet) : null; if (group.quiet || wait.quiet) { group.quiet = true; return { name }; } const before = new Map((t.collect.length ? await link.steady(() => link.post('/list', { path: base })) : []).map(f => [f.path, `${f.size} ${f.time}`])); const info = await link.steady(() => link.post('/info'));
+      const copied = c && folder ? await this.copy(link, folder, base, () => !group.quiet) : null; if (group.quiet || wait.quiet) { group.quiet = true; return { name }; } const before = new Map((t.collect.length ? await link.steady(() => link.post('/list', { path: base })) : []).map(f => [f.path, `${f.size} ${f.time}`])); const info = await link.steady(() => link.post('/info')); if (group.quiet || wait.quiet) { group.quiet = true; return { name }; } // stopped meanwhile
       const k = this.open(chat, link, c?.id || 'here', { command, folder: base, seconds: t.seconds, depth, by, test: t.name }); this.jobs.delete(wait); this.tell(); let ended = false, j; try { j = await this.start(k); while (j.state === 'running' && j.waiting) { await sleep(1000); j = await link.steady(() => link.post('/job', { id: k.id, key: k.key }), { over: w => k.quiet || w > T.after }); } } catch (e) { if (k.quiet) await k.halting; this.drop(k); if (k.quiet) { group.quiet = true; return { name }; } throw e; } const start = Date.now(); const shots = []; let noShot;
       const pictures = (async () => { for (const s of [...t.pictures].sort((x, y) => x - y).slice(0, 10)) { while (!ended && Date.now() < start + s * 1000) await sleep(200); if (ended) break; try { const p = this.picture(await link.screen()); fs.mkdirSync(out, { recursive: true }); const f = path.join(out, `after-${s}s${p.ext}`); fs.writeFileSync(f, p.data); shots.push(f); } catch (e) { noShot = e.message; } } })();
       let r; try { r = await this.follow(k); } catch (e) { if (!k.quiet) throw e; } finally { ended = true; if (k.quiet) await k.halting; this.drop(k); } if (k.quiet) { group.quiet = true; return { name }; } if (r.exit == null && /^not allowed/.test(r.state)) throw new Error('it was not allowed by the person at that computer.'); await pictures; const files = []; let text = r.out;
@@ -215,7 +266,7 @@ class Computers {
   }
   // Closing Uniroof ends what its chats started elsewhere; a stop that does not get through now is sent at the next start. With the setting quit: 'go on' commands run on and their results arrive after the next start.
   async quit() {
-    this.host?.stop(); const l = [...this.jobs.values()].filter(j => this.s.quit !== 'go on' || !j.key || j.test); for (const j of l) j.quiet = true; await Promise.race([Promise.all(l.map(j => this.end(j))), sleep(1500)]); await sleep(0);
+    this.host?.stop(); let l = [...this.jobs.values()].filter(j => this.s.quit !== 'go on' || !j.key || j.test); for (const j of l) { j.quiet = true; if (j.told) this.jobs.delete(j.key); } l = l.filter(j => !j.told); await Promise.race([Promise.all(l.map(j => this.end(j))), sleep(1500)]); await sleep(0);
     for (const j of l) if (j.halted) this.jobs.delete(j.key); this.keep(); this.closed = true; for (const x of this.links.values()) x.close();
   }
 }
