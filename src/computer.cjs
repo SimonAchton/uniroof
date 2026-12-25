@@ -12,9 +12,11 @@ const PORT = 47616; const FIND = 47615; const VERSION = 1; const WIN = process.p
 const hash = b => crypto.createHash('sha256').update(b).digest('hex'); const sleep = ms => new Promise(r => setTimeout(r, ms));
 const fail = (code, message) => Object.assign(new Error(message), { status: code });
 // How long things wait, in milliseconds. A weak Wi-Fi line has gaps of minutes, so what may be repeated is repeated quietly: after 3 s, later every 30 s.
-const T = { first: 3000, most: 30000, reach: 7000, answer: 40000, alive: 15000, wait: 300000, soon: 45000, start: 600000, after: 900000, meet: 180000, copy: 600000, still: 60000, keep: 3600000, end: 10000, known: 47 * 36e5 };
+const T = { first: 3000, most: 30000, reach: 7000, answer: 40000, alive: 15000, wait: 300000, call: 60000, soon: 45000, start: 600000, after: 900000, meet: 180000, copy: 600000, still: 60000, keep: 3600000, end: 10000, known: 47 * 36e5 };
 // The line failed, not the request: no answer came, so nothing is known about the other side. A file that cannot be read here is not such a case.
 const broken = e => !e.status && /^(away|other|slow|cut|closed|ECONN\w*|EPIPE|ETIMEDOUT|ENET\w*|EHOST\w*|ENOTFOUND|EAI_AGAIN|EADDRNOTAVAIL|EPROTO|ERR_STREAM_PREMATURE_CLOSE|ERR_SSL\w*|ERR_TLS\w*)$/.test(e.code || '');
+// Long work on many files lets other things in between, at least every 20 ms: await rest() in its loop.
+const breaks = () => { let at = Date.now(); return () => Date.now() - at < 20 ? undefined : new Promise(r => setImmediate(() => { at = Date.now(); r(); })); };
 const alive = s => s.setKeepAlive(true, T.alive); // the system asks after 15 quiet seconds and gives up after ten more: a dead line is noticed, a short gap survived
 
 // --- keys and pairing ----------------------------------------------------------------------------------------------
@@ -177,10 +179,10 @@ class Worker {
     if (WIN) execFile(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe'), ['/T', '/F', '/PID', String(j.p.pid)], { windowsHide: true }, () => {}); else { try { process.kill(-j.p.pid, 'SIGTERM'); } catch { /* ended */ } setTimeout(() => { if (j.state === 'running') try { process.kill(-j.p.pid, 'SIGKILL'); } catch { /* ended */ } }, 3000).unref(); }
   }
   stopAll() { for (const j of this.running()) this.stop(j.id); }
-  list(rel, skip) { // skip: leaves out what is made again on each computer (team.cjs)
+  async list(rel, skip) { // skip: leaves out what is made again on each computer (team.cjs)
     // every file under a folder, with size and time, so that only what changed is copied
     const top = this.inside(rel); const out = []; if (!fs.existsSync(top)) return out; if (fs.statSync(top).isFile()) { const s = fs.statSync(top); return [{ path: '', size: s.size, time: Math.round(s.mtimeMs) }]; }
-    const todo = ['']; while (todo.length) { const d = todo.pop(); for (const e of fs.readdirSync(path.join(top, d), { withFileTypes: true })) { if (skip?.has(e.name) || e.name === PARTS) continue; const p = d ? d + '/' + e.name : e.name; if (e.isDirectory()) todo.push(p); else if (e.isFile() && !e.name.endsWith('.uniroof-part')) { const s = fs.statSync(path.join(top, p)); out.push({ path: p, size: s.size, time: Math.round(s.mtimeMs) }); if (out.length > 200000) throw fail(413, 'That folder has more than 200,000 files.'); } } }
+    const rest = breaks(); const todo = ['']; while (todo.length) { const d = todo.pop(); for (const e of await fs.promises.readdir(path.join(top, d), { withFileTypes: true }).catch(e => { if (d && e.code === 'ENOENT') return []; throw e; })) { if (skip?.has(e.name) || e.name === PARTS) continue; await rest(); const p = d ? d + '/' + e.name : e.name; if (e.isDirectory()) todo.push(p); else if (e.isFile() && !e.name.endsWith('.uniroof-part')) { const s = fs.statSync(path.join(top, p), { throwIfNoEntry: false }); if (!s) continue; /* deleted meanwhile */ out.push({ path: p, size: s.size, time: Math.round(s.mtimeMs) }); if (out.length > 200000) throw fail(413, 'That folder has more than 200,000 files.'); } } }
     return out;
   }
   // The screen as fast as this system hands out pictures; only used where Uniroof itself does not run.
@@ -283,7 +285,7 @@ class Host {
         case '/stop': { // a start that is still on its way is not taken any more
           const name = w.keyed(id, b.key); if (name && b.id === undefined) try { if (!w.entry(name)) { w.took(name, 'stopped'); return say({}); } } catch (e) { w.keys.set(name, { at: Date.now(), id: 'stopped' }); throw e; } return say(w.stop(w.which(b, id))); }
         case '/part': { can('files', 'write'); const get = () => this.parts.get(`${id} ${b.id}`); let p = get(); if (p?.busy) { await patient(r, p, p.cut()); p = get(); } now(); can('files', 'write'); return say({ have: p?.have || 0, sha256: p?.sha256 }); }
-        case '/list': can('files', 'read'); return say(w.list(b.path, b.skip ? require('./team.cjs').SKIP : null));
+        case '/list': { can('files', 'read'); const l = await w.list(b.path, b.skip ? require('./team.cjs').SKIP : null); now(); can('files', 'read'); return say(l); }
         case '/live/chats': case '/live/screen': case '/live/team': return this.join(q, r, guest, may, can, u.pathname.slice(6));
         case '/attach': { can('chats', 'use'); if (!this.hooks.attach) throw fail(404, 'There are no chats on that computer.'); const to = this.hooks.attach(u.searchParams.get('name')); await this.keep(q, to, 200e6); now(); can('chats', 'use'); return say({ path: to }); }
         case '/bye': say({}); return this.remove(id);
@@ -344,14 +346,15 @@ class Remote {
   constructor(me, { address, port = PORT, id }) { Object.assign(this, { me, address, port, id }); [this.agent, this.waits, this.bulk] = [8, Infinity, 4].map(maxSockets => new https.Agent({ keepAlive: true, keepAliveMsecs: T.alive, maxSockets, maxCachedSessions: 0 })); }
   // Does something that may be repeated until an answer comes, through gaps in the line. Every real answer ends it, also a no. over: whether to give up,
   // by the time spent waiting (not by the clock, because the computer may have slept); moved: how far a copy is.
-  async steady(fn, { over = w => w > T.soon, moved } = {}) {
-    let waited = 0, n = 0, was = moved?.();
+  // Without over it is a call somebody waits for: a minute, and the last try is at its end.
+  async steady(fn, { over, moved } = {}) {
+    const call = !over; over ||= w => w >= T.call; let waited = 0, n = 0, was = moved?.();
     for (;;) {
       if (this.closed) throw shut(); const at = Date.now();
       try { const r = await fn(); if (n) { this.down = false; this.back?.(); } return r; }
       catch (e) {
-        if (!broken(e) || this.closed) throw e; if (moved && moved() !== was) { was = moved(); waited = n = 0; } const pause = Math.min(T.most, T.first * 1.6 ** n++); waited += Math.min(Date.now() - at, 60000);
-        if (over(waited)) throw e; this.down = true; if (['away', 'other'].includes(e.code) && await this.lost?.()) continue; // it has another address now
+        if (!broken(e) || this.closed) throw e; if (moved && moved() !== was) { was = moved(); waited = n = 0; } waited += Math.min(Date.now() - at, 60000);
+        if (over(waited)) throw e; const pause = Math.min(call ? T.call - waited : T.most, T.most, T.first * 1.6 ** n++); this.down = true; if (['away', 'other'].includes(e.code) && await this.lost?.()) continue; // it has another address now
         waited += pause; await sleep(pause);
       }
     }
@@ -412,12 +415,12 @@ class Remote {
 const addresses = () => Object.entries(os.networkInterfaces()).flatMap(([n, l]) => l.filter(a => a.family === 'IPv4' && !a.internal && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(a.address) && a.netmask !== '255.255.255.255' && !/nord|vpn|tun|tap|wsl|vethernet|docker|virtualbox|vmware/i.test(n)));
 function find(ms = 1500) { // computers that answer on the home network
   return new Promise(done => {
-    const s = dgram.createSocket('udp4'); const got = new Map(); s.on('error', () => {}); s.on('message', (m, from) => { try { const x = JSON.parse(m); if (x.uniroof && /^[0-9a-f]{64}$/.test(x.id) && Number.isInteger(x.port)) got.set(x.id, { id: x.id, name: String(x.name).slice(0, 40), address: from.address, port: x.port, open: !!x.open }); } catch { /* not ours */ } });
+    const s = dgram.createSocket('udp4'); const got = new Map(); s.on('error', () => {}); s.on('message', (m, from) => { try { const x = JSON.parse(m); if (x.uniroof && /^[0-9a-f]{64}$/.test(x.id) && Number.isInteger(x.port)) { const was = got.get(x.id); const all = was?.all || []; if (!all.some(a => a.address === from.address && a.port === x.port)) all.push({ address: from.address, port: x.port }); got.set(x.id, { id: x.id, name: String(x.name).slice(0, 40), ...all[0], open: !!x.open, all }); } } catch { /* not ours */ } });
     s.bind(0, () => { s.setBroadcast(true); const to = new Set(['127.0.0.1', ...addresses().map(a => { const m = a.netmask.split('.'); return a.address.split('.').map((x, i) => x & m[i] | ~m[i] & 255).join('.'); })]); const say = () => { for (const a of to) s.send('uniroof?', FIND, a, () => {}); }; say(); setTimeout(say, ms / 3); });
     setTimeout(() => { s.close(); done([...got.values()]); }, ms);
   });
 }
-module.exports = { LEVELS, RANGE, MACKEYS, HANDS, MacHands, level, reach, Pipe, macFree, macGpu, Host, Remote, Worker, identity, find, addresses, PORT, T, broken, fail, whole };
+module.exports = { LEVELS, RANGE, MACKEYS, HANDS, MacHands, level, reach, Pipe, macFree, macGpu, Host, Remote, Worker, identity, find, addresses, PORT, T, broken, fail, whole, breaks };
 
 // --- alone, on a computer without Uniroof --------------------------------------------------------------------------
 if (require.main === module) (async () => {

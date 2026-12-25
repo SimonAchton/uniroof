@@ -2,7 +2,7 @@
 // One project across several of the user's computers. Each computer does its own part with its own sign-ins; this one hands out work, brings back
 // the answers and keeps the files both have in step. The other side is in remote-chats.cjs (joinProject, assign, outcome).
 // A project's own part: project.team = { here: 'what this computer is for', places: [{ id: computer, use, folder: in its shared folder, project: its id there, own: it has its own files }] }
-const fs = require('node:fs'); const fsp = fs.promises; const path = require('node:path'); const os = require('node:os'); const { uid, NAMES } = require('./hub.cjs'); const { DIR: BRIEF } = require('./brief.cjs'); const { broken } = require('./computer.cjs');
+const fs = require('node:fs'); const fsp = fs.promises; const path = require('node:path'); const os = require('node:os'); const { uid, NAMES } = require('./hub.cjs'); const { DIR: BRIEF } = require('./brief.cjs'); const { broken, breaks, T } = require('./computer.cjs');
 const LEFT = new Set(['.git', '.claude', '.codex', '.mcp.json', 'node_modules', '.venv', '__pycache__', '.ds_store', 'thumbs.db']); const EXACT = new Set(['Intermediate', 'DerivedDataCache', 'Saved']); // made again on each computer, or settings that must not travel
 // Compared the way Windows and macOS compare names: without case, without dots and spaces at the end or signs that cannot be seen, and by the short names Windows gives.
 const SKIP = { has: n => { const s = String(n).replace(/[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g, '').toLowerCase().replace(/[. ]+$/, ''); return EXACT.has(n) || LEFT.has(s) || /^(git|claude|codex|mcp|node_m)[0-9a-f]*~\d/.test(s); } };
@@ -37,7 +37,7 @@ class Team {
   use(pid, id, text) { return this.change(pid, t => { const v = String(text || '').trim().slice(0, 200); if (!id) t.here = v; else { const x = t.places.find(x => x.id === id); if (!x) throw new Error('That computer is not part of this project.'); x.use = v; } }); }
   drop(pid, id) { for (const j of this.jobs()) if (j.project === pid && j.computer === id) this.close(j); return this.change(pid, t => { t.places = t.places.filter(x => x.id !== id); }); } // its chats and files stay there
   forget(id) { for (const p of this.hub.projects) if (this.places(p.id).some(x => x.id === id)) this.drop(p.id, id); }
-  async projects(id) { const k = this.conn(id); k.held = true; try { await this.reach(k); return await this.call(k, 'teamProjects'); } finally { k.held = false; setTimeout(() => this.check(), 60000).unref?.(); } } // the line stays a minute, for the choice
+  async projects(id) { const k = this.conn(id); k.held = true; try { await this.reach(k, 0); return await this.call(k, 'teamProjects'); } finally { k.held = false; setTimeout(() => this.check(), 60000).unref?.(); } } // the line stays a minute, for the choice
 
   // --- the connections --------------------------------------------------------------------------------------------
   conn(id) { let k = this.to.get(id); if (!k) this.to.set(id, k = { id, pipe: null, hello: null, with: new Map(), bad: new Map(), calls: new Map(), n: 0, tries: 0 }); return k; }
@@ -54,9 +54,9 @@ class Team {
     return k.opening = (async () => {
       let pipe; try {
         const c = this.computers.get(k.id); pipe = await this.computers.on(c, l => l.live('team')); if (k.gone) return pipe.close(); k.pipe = pipe;
-        await limit(new Promise((ok, bad) => { pipe.on('close', () => { bad(new Error('The connection was lost.')); this.lost(k, pipe); }); pipe.on('message', m => { if (m.hello) { k.hello = m.hello; ok(); } else if (m.error && !m.reply) bad(new Error(m.error)); else this.heard(k, m); }); }), 15000, 'That computer does not answer.');
-        k.error = null; k.tries = 0; clearTimeout(k.away); k.away = null; await this.joinAll(k, true); for (const j of this.jobs()) if (j.computer === k.id) this.resume(k, j);
-      } catch (e) { pipe?.close(); k.hello = null; k.error = e.status === 404 ? 'That computer has an older version of Uniroof. Update it there.' : e.message; this.again(k); }
+        await limit(new Promise((ok, bad) => { pipe.on('close', () => { bad(Object.assign(new Error('The connection was lost.'), { code: 'closed' })); this.lost(k, pipe); }); pipe.on('message', m => { if (m.hello) { k.hello = m.hello; ok(); } else if (m.error && !m.reply) bad(new Error(m.error)); else this.heard(k, m); }); }), 15000, 'That computer does not answer.');
+        k.error = null; k.off = false; k.tries = 0; clearTimeout(k.away); k.away = null; await this.joinAll(k, true); for (const j of this.jobs()) if (j.computer === k.id) this.resume(k, j);
+      } catch (e) { pipe?.close(); k.hello = null; k.off = broken(e); k.error = e.status === 404 ? 'That computer has an older version of Uniroof. Update it there.' : e.message; this.again(k); }
       finally { k.opening = null; this.tell(); }
     })();
   }
@@ -66,7 +66,13 @@ class Team {
     if (!k.away && this.jobs().some(j => j.computer === k.id)) { k.away = setTimeout(() => { for (const j of this.jobs()) if (j.computer === k.id) this.say(j, `${this.name(k.id)} cannot be reached for ten minutes now. The work given to it may still be going on there. Its result arrives here once the connection is back. If this piece is urgent, tell the user or give it to another computer.`); }, QUIET); k.away.unref?.(); }
   }
   call(k, name, ...args) { return limit(new Promise((ok, bad) => { if (!k.pipe || !k.hello) return bad(Object.assign(new Error(`${this.name(k.id)} cannot be reached.`), { code: 'lost' })); const n = ++k.n; k.calls.set(n, { ok, bad }); k.pipe.say({ id: n, name, args }); }), 60000, `${this.name(k.id)} does not answer.`); }
-  async reach(k) { if (k.hello) return; k.tries = 0; await this.open(k); if (!k.hello) throw new Error(`${this.name(k.id)} cannot be used right now: ${k.error}`); }
+  // Waits through a gap in the line, a minute at most. A refusal is told at once. Nothing has been sent yet, so nothing can happen twice.
+  async reach(k, ms = T.call) {
+    for (let n = 0, end = Date.now() + ms; ;) {
+      if (k.hello) return; k.tries = 0; await this.open(k); if (k.hello) return; const left = end - Date.now();
+      if (!k.off || k.gone || left <= 0) throw new Error(`${this.name(k.id)} cannot be used right now: ${k.error}`); await new Promise(r => setTimeout(r, Math.min(left, T.most, T.first * 1.6 ** n++)));
+    }
+  }
   heard(k, m) {
     if (m.reply) { const x = k.calls.get(m.reply); k.calls.delete(m.reply); if (m.error) x?.bad(new Error(m.error)); else x?.ok(m.value); return; }
     if (m.type === 'item') { const j = this.s.jobs[m.item.id]; if (j && j.computer === k.id) this.result(j, m.item.outcome || { state: 'stopped' }); return; }
@@ -98,8 +104,10 @@ class Team {
     const l = this.places(chat.projectId).flatMap(x => this.chats(chat.projectId, x).map(c => ({ ...c, x }))); if (at) throw new Error('That chat is on a computer that cannot be reached right now, or it was deleted there.');
     if (this.hub.chats.some(c => !c.archived && c.id !== chat.id && (c.id === r || c.title.toLowerCase() === r))) return null; const m = l.filter(c => c.title.toLowerCase() === r); if (m.length > 1) throw new Error(`Several chats are called "${ref}". Use the id from list_chats.`); return m[0] || null;
   }
+  // The same for a chat that asks: right after Uniroof has started, the line to that computer may not be there yet.
+  async meet(chat, ref) { const at = String(ref).trim().toLowerCase().match(/^[\w-]+@([0-9a-f]{6})$/); const x = at && this.places(chat.projectId).find(x => short(x.id) === at[1]); if (x && !this.to.get(x.id)?.with.has(chat.projectId)) await this.ready(this.hub.project(chat.projectId), x); return this.find(chat, ref); }
   async read(chat, c, last) {
-    const items = await this.call(await this.ready(this.hub.project(chat.projectId), c.x), 'items', c.there); const ai = NAMES[c.provider] || 'AI'; const who = { user: 'User', assistant: ai, peer: 'Another chat' };
+    const ask = async () => this.call(await this.ready(this.hub.project(chat.projectId), c.x), 'items', c.there); const items = await ask().catch(e => { if (e.code !== 'lost') throw e; return ask(); }); const ai = NAMES[c.provider] || 'AI'; const who = { user: 'User', assistant: ai, peer: 'Another chat' };
     return `Chat "${c.title}" (${ai}) on ${this.name(c.x.id)}:\n\n` + (items.filter(i => who[i.kind] && i.text).slice(-last).map(i => `${who[i.kind]}${i.fromTitle ? ` ("${i.fromTitle}")` : ''}: ${i.text.slice(0, 6000)}`).join('\n\n') || '(empty)');
   }
   allowed(chat) {
@@ -141,7 +149,7 @@ class Team {
   say(j, text, files) { const to = this.hub.chats.some(c => c.id === j.chat) ? j.chat : this.hub.members(j.project).find(c => c.role === 'manager')?.id; if (to) this.hub.arrive(to, { title: `${j.title} on ${this.name(j.computer)}`, text, depth: j.depth + 1, from: j.far && `${j.far}@${short(j.computer)}`, provider: this.to.get(j.computer)?.with.get(j.project)?.chats.get(j.far)?.provider, files }); }
   async result(j, o) {
     if (j.ending) return; Object.defineProperty(j, 'ending', { value: true, configurable: true }); const x = this.places(j.project).find(x => x.id === j.computer); const p = this.hub.projects.find(p => p.id === j.project); let more = '';
-    if (p && x && !x.own) try { await this.pull(p, x); more = this.news(p, x); } catch (e) { if (e.code === 'away' || e.code === 'slow') { delete j.ending; const t = setTimeout(() => { if (this.s.jobs[j.id]) this.result(j, o); }, 15000); t.unref?.(); return; } more = `The files changed there could not be brought here: ${e.message}`; }
+    if (p && x && !x.own) try { await this.pull(p, x); more = this.news(p, x); } catch (e) { if (broken(e)) { delete j.ending; const t = setTimeout(() => { if (this.s.jobs[j.id]) this.result(j, o); }, 15000); t.unref?.(); return; } more = `The files changed there could not be brought here: ${e.message}`; }
     if (!this.s.jobs[j.id]) return; this.close(j); const say = { done: o.text || '(No text answer.)', failed: `(This chat could not answer: ${o.text})`, stopped: '(It was stopped there before it finished.)', missing: '(The chat was deleted there before it finished.)', lost: '(Uniroof was closed there before it finished. Send it a message to go on.)' }[o.state];
     this.say(j, [say, more].filter(Boolean).join('\n\n'));
   }
@@ -161,9 +169,9 @@ class Team {
     return this.line(p, x, async () => {
       const b = this.book(p, x); const want = new Map(); const r = { sent: 0, bytes: 0, kept: [], closed: [], out: [] }; const check = this.guarded(p); if (p.brief) roots = [...roots, BRIEF];
       for (const root of roots) for (const f of await this.walk(p.cwd, root || '.')) want.set(f.path, f);
-      for (const [rel, v] of Object.entries(b.l)) if (!want.has(rel)) { const n = this.now(p, rel); if (n && n.size >= 0 && (n.size !== v[0] || !same(n.time, v[1]))) want.set(rel, { path: rel, ...n }); }
+      const rest = breaks(); for (const [rel, v] of Object.entries(b.l)) if (await rest(), !want.has(rel)) { const n = this.now(p, rel); if (n && n.size >= 0 && (n.size !== v[0] || !same(n.time, v[1]))) want.set(rel, { path: rel, ...n }); }
       if (!want.size) return r; const total = [...want.values()].reduce((n, f) => n + f.size, 0); if (total > MOST * 10) throw new Error(`That is ${(total / 1e9).toFixed(0)} GB. Name only the files that are needed.`);
-      const c = this.computers.get(x.id); const there = new Map((await this.computers.on(c, l => l.post('/list', { path: x.folder, skip: true }))).map(f => [f.path, f])); const link = this.computers.link(c);
+      const c = this.computers.get(x.id); const there = new Map((await this.computers.near(c, l => l.post('/list', { path: x.folder, skip: true }))).map(f => [f.path, f])); const link = this.computers.link(c);
       try {
         await each(want.values(), 4, async f => {
           if (check?.hit(path.join(p.cwd, f.path), { only: 'none' })) { r.closed.push(f.path); return; } const t = there.get(f.path); const was = b.l[f.path];
@@ -180,7 +188,7 @@ class Team {
   // Brings everything here that is new or changed there. Nothing changed here since is ever overwritten.
   pull(p, x) {
     return this.line(p, x, async () => {
-      const b = this.book(p, x); const c = this.computers.get(x.id); const list = await this.computers.on(c, l => l.post('/list', { path: x.folder, skip: true })); const link = this.computers.link(c); const n = x.id + p.id; const r = this.fresh.get(n) || { came: [], beside: [], left: [], closed: [], bad: [] }; this.fresh.set(n, r); let room = MOST; const check = this.guarded(p);
+      const b = this.book(p, x); const c = this.computers.get(x.id); const list = await this.computers.near(c, l => l.post('/list', { path: x.folder, skip: true })); const link = this.computers.link(c); const n = x.id + p.id; const r = this.fresh.get(n) || { came: [], beside: [], left: [], closed: [], bad: [] }; this.fresh.set(n, r); let room = MOST; const check = this.guarded(p);
       const todo = list.filter(f => { const was = b.l[f.path]; return !(was && was[2] === f.size && same(was[3], f.time) && !(was[4] === 2 && !check?.hit(path.join(p.cwd, f.path)))); }).sort((a, b) => a.size - b.size); const add = (l, v) => { if (!l.includes(v)) l.push(v); };
       try {
         const one = async (f, again = 0) => {

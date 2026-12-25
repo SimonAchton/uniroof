@@ -63,19 +63,23 @@ class Computers {
     let l = this.links.get(c.id); if (!this.s.list.includes(c)) throw new Error(`${c.name} is no longer paired with this computer.`); if (l) { Object.assign(l, { address: c.address, port: c.port || l.port, name: c.name }); return l; } l = new Remote(this.me, c); l.name = c.name; this.links.set(c.id, l);
     l.lost = () => this.seek(c); l.back = () => { this.seen.set(c.id, { ...this.seen.get(c.id), online: true }); this.tell(); }; return l;
   }
-  // Looks on the network whether a computer has another address now. soft: not more than every 20 s, for things that are tried again and again.
+  // Looks on the network whether a computer has another address now: with a cable and Wi-Fi it can have two. One is only taken when that computer
+  // really answers there, so the address kept is always the one that worked last. soft: not more than every 20 s, for things that are tried again and again.
   seek(c, soft = true) {
     const s = this.seeks.get(c.id); if (s && (s.busy || soft && Date.now() - s.at < 20000)) return s.busy ? s.p : Promise.resolve(false); const n = { busy: true }; this.seeks.set(c.id, n);
     return n.p = (async () => {
-      const now = (await find()).find(x => x.id === c.id); if (!this.s.list.includes(c)) return false; if (!now || now.address === c.address && now.port === c.port) { this.seen.set(c.id, { ...this.seen.get(c.id), online: false }); this.tell(); return false; }
-      Object.assign(c, { address: now.address, port: now.port }); this.link(c); this.hub.store.save(); return true;
+      const now = (await find()).find(x => x.id === c.id); if (!this.s.list.includes(c)) return false; let to; for (const a of now?.all || []) if (!to && !(a.address === c.address && a.port === c.port) && await this.there(c, a)) to = a; if (!this.s.list.includes(c)) return false;
+      if (!to) { this.seen.set(c.id, { ...this.seen.get(c.id), online: false }); this.tell(); return false; }
+      Object.assign(c, to); this.link(c); this.hub.store.save(); return true;
     })().catch(() => false).finally(() => { n.busy = false; n.at = Date.now(); });
   }
+  async there(c, a) { const r = new Remote(this.me, { ...a, id: c.id }); try { await r.post('/info', {}, { ms: 5000 }).catch(() => {}); return r.seen === c.id; } finally { r.close(); } }
   // Asks a paired computer; when it moved to another address it is looked for on the network once.
   async on(c, fn) { try { return await fn(this.link(c)); } catch (e) { if (!['away', 'other'].includes(e.code) || !await this.seek(c, false)) throw e; return fn(this.link(c)); } }
   // The same through a short gap in the line. Only for what may be asked twice.
   near(c, fn, o) { const l = this.link(c); return l.steady(() => fn(l), o); }
-  async look(c) { try { const info = await this.on(c, l => l.post('/info')); this.seen.set(c.id, { online: true, info }); } catch (e) { this.seen.set(c.id, { ...this.seen.get(c.id), online: false, error: e.message }); } return this.seen.get(c.id); }
+  // One that was there a moment ago gets a minute; one that has been off is asked once, so that nobody waits for it.
+  async look(c) { try { const info = await (this.seen.get(c.id)?.online ? this.near : this.on).call(this, c, l => l.post('/info')); this.seen.set(c.id, { online: true, info }); } catch (e) { this.seen.set(c.id, { ...this.seen.get(c.id), online: false, error: e.message }); } return this.seen.get(c.id); }
   async refresh() { await Promise.all(this.s.list.map(c => this.look(c))); this.tell(); }
   async around() { const mine = this.me.id; return (await find()).filter(x => x.id !== mine && !this.s.list.some(c => c.id === x.id)); }
   async pair(to, code) {
@@ -100,7 +104,7 @@ class Computers {
   }
   async copy(link, from, to, on) { // sends what is new or changed; removes nothing. on: whether it is still wanted
     if (!fs.existsSync(from)) throw new Error(`There is no ${from}.`); if (fs.statSync(from).isFile()) { await link.send(from, to, undefined, on); return { sent: 1, same: 0, bytes: fs.statSync(from).size }; }
-    const all = new Worker(from).list('.').filter(f => !/(^|\/)\.git\//.test(f.path)); const there = new Map((await link.steady(() => link.post('/list', { path: to }), { over: w => w > T.meet })).map(f => [f.path, f])); const todo = all.filter(f => { const t = there.get(f.path); return !t || t.size !== f.size || Math.abs(t.time - f.time) > 2000; }); let bytes = 0;
+    const all = (await new Worker(from).list('.')).filter(f => !/(^|\/)\.git\//.test(f.path)); const there = new Map((await link.steady(() => link.post('/list', { path: to }), { over: w => w > T.meet })).map(f => [f.path, f])); const todo = all.filter(f => { const t = there.get(f.path); return !t || t.size !== f.size || Math.abs(t.time - f.time) > 2000; }); let bytes = 0;
     await each(todo, 4, async f => { if (on && !on()) throw new Error('It was stopped.'); await link.send(path.join(from, f.path), `${to}/${f.path}`, undefined, on); bytes += f.size; }); return { sent: todo.length, same: all.length - todo.length, bytes };
   }
   // A copy for a chat: ends with its turn, and says what to do when the line was gone for too long.
