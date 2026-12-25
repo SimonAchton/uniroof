@@ -93,11 +93,13 @@ const program = f => { const b = Buffer.alloc(4); const h = fs.openSync(f, 'r');
 const KEYS = 48 * 36e5; // how long a start is remembered
 // Puts a file in its place in one step: whoever reads it finds the old one or the new one, never a half.
 function whole(file, text) { const t = file + '.new'; const h = fs.openSync(t, 'w', 0o600); try { fs.writeFileSync(h, text); fs.fsyncSync(h); } finally { fs.closeSync(h); } fs.renameSync(t, file); }
-const sum = async (file, end) => { const h = crypto.createHash('sha256'); if (end !== 0) for await (const d of fs.createReadStream(file, end ? { end: end - 1 } : {})) h.update(d); return h; };
+const sum = async (file, end, p) => { const h = crypto.createHash('sha256'); if (end !== 0) for await (const d of fs.createReadStream(file, end ? { end: end - 1 } : {})) { h.update(d); if (p) p.at = Date.now(); if (p?.over?.()) break; } return h; }; // p.at: when it last got on; over: nobody waits for it any more
+// Work that can take long before there is an answer. As long as it gets on, the other side hears so every few seconds and does not give up, however long it takes.
+const patient = (r, p, work) => { let at; const t = setInterval(() => { if (p.at !== at && !r.headersSent && !r.destroyed) { at = p.at; r.writeProcessing(); } }, T.still / 6); return work.finally(() => clearInterval(t)); };
 const PARTS = '.uniroof-parts'; // in the shared folder: files that are on their way
 class Worker {
   // log: a file that remembers which starts were taken, so that none is taken twice, also after Uniroof was started again here.
-  constructor(root, log) { this.root = root; this.jobs = new Map(); this.seq = 0; this.changed = () => {}; this.boot = crypto.randomBytes(2).toString('hex'); this.log = log; this.keys = new Map(); if (log) this.recall(); }
+  constructor(root, log) { this.root = root; this.jobs = new Map(); this.seq = 0; this.changed = () => {}; this.boot = crypto.randomBytes(2).toString('hex'); this.log = log; this.keys = new Map(); this.short = Date.now(); if (log) this.recall(); }
   // Reads that list. When it is there but cannot be read, nothing may start until it can: a start could be the second one.
   recall() {
     let text = ''; try { text = fs.readFileSync(this.log, 'utf8'); } catch (e) { if (e.code !== 'ENOENT') return; } this.known = true; const now = Date.now(); let old = 0;
@@ -108,16 +110,21 @@ class Worker {
   shorten() { const now = Date.now(); for (const [k, v] of this.keys) if (now - v.at > KEYS) this.keys.delete(k); this.short = now; if (this.log) try { whole(this.log, [...this.keys].map(([k, v]) => `${k} ${v.at}\n`).join('')); } catch { /* the longer one is as good */ } }
   // key: made by the sender for one start. The same key is the same start, however often it arrives.
   keyed(by, key) { if (key === undefined) return null; if (!/^[\w-]{8,64}$/.test(key)) throw fail(400, 'That was not understood.'); return `${by} ${key}`; }
+  // What is known of a start here, for 48 hours. Nothing is said, and nothing starts, before the list has been read.
+  entry(name) {
+    if (this.log && !this.known) this.recall(); if (this.log && !this.known) throw fail(503, 'That computer cannot read which commands it has started, so it is not known whether this one ran there. It starts nothing until it can read them.');
+    const v = this.keys.get(name); if (v && Date.now() - v.at > KEYS) { this.keys.delete(name); return; } return v;
+  }
   // Written down for good before anything starts. If that fails, it does not start.
   took(name, id) {
-    const at = Date.now(); if (this.log && !this.known) this.recall(); if (at - (this.short || 0) > 36e5 && this.keys.size > 5000) this.shorten(); if (this.keys.size >= 50000) throw fail(429, 'Too many commands were started there in two days.');
-    if (this.log) try { if (!this.known) throw new Error('the list cannot be read'); const h = fs.openSync(this.log, 'a', 0o600); try { fs.writeFileSync(h, `\n${name} ${at}\n`); fs.fsyncSync(h); } finally { fs.closeSync(h); } } // the first line break ends a line that was cut off
+    const at = Date.now(); if (at - this.short > 36e5) this.shorten(); if (this.keys.size >= 50000) throw fail(429, 'Too many commands were started there in two days.');
+    if (this.log) try { const h = fs.openSync(this.log, 'a', 0o600); try { fs.writeFileSync(h, `\n${name} ${at}\n`); fs.fsyncSync(h); } finally { fs.closeSync(h); } } // the first line break ends a line that was cut off
     catch (e) { throw fail(503, `That computer cannot write down which commands it has started (${e.code || e.message}), and without that one could run twice.`); }
     this.keys.set(name, { at, id });
   }
   // The job a question is about. 404: never heard of it. 410: it was started here, but its result is gone.
   which({ id, key }, by) {
-    const name = this.keyed(by, key); if (name && this.keys.has(name)) { const at = this.keys.get(name).id; if (!this.jobs.has(at)) throw fail(410, at === 'stopped' ? 'It was stopped before it began.' : 'That command was started here, but its result is gone: Uniroof was closed here since, or it ended long ago.'); id = at; }
+    const name = this.keyed(by, key), known = name && this.entry(name); if (known) { const at = known.id; if (!this.jobs.has(at)) throw fail(410, at === 'stopped' ? 'It was stopped before it began.' : 'That command was started here, but its result is gone: Uniroof was closed here since, or it ended long ago.'); id = at; }
     else if (name && id === undefined || this.jobs.get(id)?.by !== by) throw fail(404, 'There is no such command.'); return id;
   }
   // Only real files and folders inside the shared folder; a link that leads out of it does not count.
@@ -133,7 +140,7 @@ class Worker {
   running() { return [...this.jobs.values()].filter(j => j.state === 'running').map(j => ({ id: j.id, command: j.command, by: j.by, started: j.started, waiting: j.waiting })); }
   // may: asks somebody at this computer first; the time starts when they have said yes.
   run({ command, folder, seconds, key }, by = '', may) {
-    const name = this.keyed(by, key); if (name && this.keys.has(name)) return { ...this.job(this.which({ key }, by)), again: true };
+    const name = this.keyed(by, key); if (name && this.entry(name)) return { ...this.job(this.which({ key }, by)), again: true };
     if (typeof command !== 'string' || !command.trim()) throw fail(400, 'No command was given.'); if (this.running().length >= 12) throw fail(429, 'Twelve commands are already running there.');
     const cwd = this.inside(folder); fs.mkdirSync(cwd, { recursive: true }); const limit = Math.min(Math.max(Number(seconds) || 120, 1), 4 * 3600); const id = `j${++this.seq}-${this.boot}`;
     if (name) try { this.took(name, id); } catch (e) { e.message = 'It was not started. ' + e.message; throw e; } const j = { id, command, folder: cwd, by, started: Date.now(), state: 'running', waiting: !!may, out: '', cpu: [], gpu: [], memory: 0 }; this.jobs.set(j.id, j); j.done = new Promise(r => { j.finish = r; }); let t;
@@ -269,14 +276,15 @@ class Host {
         case '/info': return say({ ...(await w.info()), may, can: { chats: !!this.hooks.chats, screen: true, control: !!this.hooks.control, keys: true }, running: w.running().map(j => ({ ...j, by: this.guests.find(g => g.id === j.by)?.name })) });
         case '/run': { can('run', 'ask'); const j = w.run(b, id, may.run === 'on' ? null : j => this.ask(guest, j)); if (!j.waiting && !j.again) this.told({ type: 'run', name: guest.name, command: b.command }); return say(j); }
         case '/job': { const j = await w.wait(w.which(b, id), b.wait, new Promise(done => r.once('close', done))); now(); return say(j); }
-        case '/stop': { const name = w.keyed(id, b.key); if (name && b.id === undefined && !w.keys.has(name)) { try { w.took(name, 'stopped'); } catch (e) { w.keys.set(name, { at: Date.now(), id: 'stopped' }); throw e; } return say({}); } return say(w.stop(w.which(b, id))); } // a start that is still on its way is not taken any more
-        case '/part': { can('files', 'write'); const p = this.parts.get(`${id} ${b.id}`); await p?.cut?.(); now(); can('files', 'write'); return say({ have: p?.have || 0, sha256: p?.sha256 }); }
+        case '/stop': { // a start that is still on its way is not taken any more
+          const name = w.keyed(id, b.key); if (name && b.id === undefined) try { if (!w.entry(name)) { w.took(name, 'stopped'); return say({}); } } catch (e) { w.keys.set(name, { at: Date.now(), id: 'stopped' }); throw e; } return say(w.stop(w.which(b, id))); }
+        case '/part': { can('files', 'write'); const get = () => this.parts.get(`${id} ${b.id}`); let p = get(); if (p?.busy) { await patient(r, p, p.cut()); p = get(); } now(); can('files', 'write'); return say({ have: p?.have || 0, sha256: p?.sha256 }); }
         case '/list': can('files', 'read'); return say(w.list(b.path, b.skip ? require('./team.cjs').SKIP : null));
         case '/live/chats': case '/live/screen': case '/live/team': return this.join(q, r, guest, may, can, u.pathname.slice(6));
         case '/attach': { can('chats', 'use'); if (!this.hooks.attach) throw fail(404, 'There are no chats on that computer.'); const to = this.hooks.attach(u.searchParams.get('name')); await this.keep(q, to, 200e6); now(); can('chats', 'use'); return say({ path: to }); }
         case '/bye': say({}); return this.remove(id);
         case '/file': {
-          can('files', 'write'); const to = w.inside(u.searchParams.get('path')); if (u.searchParams.has('id')) return say({ sha256: await this.take(q, id, to, u.searchParams, () => { now(); can('files', 'write'); w.inside(u.searchParams.get('path')); }) }); const part = to + '.uniroof-part'; fs.mkdirSync(path.dirname(to), { recursive: true }); const h = crypto.createHash('sha256'); const out = fs.createWriteStream(part);
+          can('files', 'write'); const to = w.inside(u.searchParams.get('path')); if (u.searchParams.has('id')) return say({ sha256: await this.take(q, r, id, to, u.searchParams, () => { now(); can('files', 'write'); w.inside(u.searchParams.get('path')); }) }); const part = to + '.uniroof-part'; fs.mkdirSync(path.dirname(to), { recursive: true }); const h = crypto.createHash('sha256'); const out = fs.createWriteStream(part);
           try { await new Promise((ok, bad) => { q.on('data', d => h.update(d)); q.on('error', bad); q.on('aborted', () => bad(fail(400, 'The copy was cut off.'))); out.on('error', bad); out.on('finish', ok); q.pipe(out); }); now(); can('files', 'write'); const was = u.searchParams.get('was'); if (was) { const s = fs.existsSync(to) && fs.statSync(to); if ((s ? `${s.size},${Math.round(s.mtimeMs)}` : 'none') !== was) throw fail(409, 'That file was changed there in the meantime.'); } if (!WIN && program(part)) fs.chmodSync(part, 0o755); fs.renameSync(part, to); } catch (e) { out.destroy(); fs.rmSync(part, { force: true }); throw e; }
           const t = Number(u.searchParams.get('time')); if (t) fs.utimesSync(to, new Date(t), new Date(t)); return say({ sha256: h.digest('hex') });
         }
@@ -286,8 +294,8 @@ class Host {
     if (q.method === 'GET' && u.pathname === '/file') { can('files', 'read'); const f = w.inside(u.searchParams.get('path')); if (!fs.existsSync(f) || !fs.statSync(f).isFile()) throw fail(404, 'There is no such file.');
       const s = fs.statSync(f); const as = `${s.size},${Math.round(s.mtimeMs)}`; const from = u.searchParams.get('as') === as ? Math.min(Math.max(Math.floor(Number(u.searchParams.get('from'))) || 0, 0), s.size) : 0; // goes on where a copy stopped, if it is still the same file
       if (u.searchParams.has('sum')) { // the sum of the whole file comes after it, so that the other side can check it before it replaces anything
-        r.writeHead(200, { 'content-type': 'application/octet-stream', 'x-size': s.size, 'x-from': from, 'x-as': as, trailer: 'x-sha256' }); r.flushHeaders(); const h = crypto.createHash('sha256'); let n = 0;
-        try { if (s.size) for await (const d of fs.createReadStream(f, { end: s.size - 1 })) { if (r.destroyed) return; h.update(d); const x = d.subarray(Math.min(Math.max(from - n, 0), d.length)); n += d.length; if (x.length && !r.write(x)) await new Promise(ok => { const go = () => { r.off('drain', go); r.off('close', go); ok(); }; r.on('drain', go); r.on('close', go); if (r.destroyed) go(); }); } } catch { return r.destroy(); }
+        const p = { over: () => r.destroyed }; const h = await patient(r, p, sum(f, from, p)); if (r.destroyed) return; let n = from; r.writeHead(200, { 'content-type': 'application/octet-stream', 'x-size': s.size, 'x-from': from, 'x-as': as, trailer: 'x-sha256' }); r.flushHeaders(); // first what the other side has already
+        try { if (from < s.size) for await (const d of fs.createReadStream(f, { start: from, end: s.size - 1 })) { if (r.destroyed) return; h.update(d); n += d.length; if (!r.write(d)) await new Promise(ok => { const go = () => { r.off('drain', go); r.off('close', go); ok(); }; r.on('drain', go); r.on('close', go); if (r.destroyed) go(); }); } } catch { return r.destroy(); }
         if (n !== s.size) return r.destroy(); r.addTrailers({ 'x-sha256': h.digest('hex') }); return r.end();
       }
       r.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': s.size - from, 'x-from': from, 'x-as': as }); return from === s.size ? r.end() : fs.createReadStream(f, { start: from, end: s.size - 1 }).on('error', () => r.destroy()).pipe(r); }
@@ -295,16 +303,16 @@ class Host {
     throw fail(404, 'That is not something this version can do.');
   }
   // A file that may come in pieces: when the line breaks, what arrived stays an hour for the rest. It gets its place only when it is whole.
-  async take(q, guest, to, o, may) {
+  async take(q, r, guest, to, o, may) {
     const id = o.get('id'), size = Number(o.get('size')), from = Number(o.get('from')) || 0; if (!/^[0-9a-f]{32}$/.test(id) || !(size >= 0)) throw fail(400, 'That was not understood.');
-    const key = `${guest} ${id}`; let p = this.parts.get(key); if (p?.sha256) { q.resume(); return p.sha256; } if (p?.busy) await p.cut(); may();
-    if (!p) { p = { have: 0, hash: crypto.createHash('sha256'), file: path.join(this.worker.inside(PARTS), hash(key).slice(0, 32)) }; this.parts.set(key, p); } if (from !== p.have) throw fail(416, 'The copy has to go on from another place.');
+    const key = `${guest} ${id}`; let p = this.parts.get(key); if (p?.busy) { await patient(r, p, p.cut()); p = this.parts.get(key); } if (p?.sha256) { q.resume(); return p.sha256; } may(); // the request before this one may have finished it
+    if (!p) { p = { have: 0, file: path.join(this.worker.inside(PARTS), hash(key).slice(0, 32)) }; this.parts.set(key, p); } if (from !== p.have) throw fail(416, 'The copy has to go on from another place.');
     const drop = () => { this.parts.delete(key); this.clear(p.file); }; p.at = Date.now(); let done; p.busy = new Promise(r => { done = r; }); const { busy } = p; p.cut = () => { q.destroy(); return busy; };
     try {
       fs.mkdirSync(path.dirname(p.file), { recursive: true }); const out = fs.createWriteStream(null, { fd: fs.openSync(p.file, from ? 'r+' : 'w'), start: from });
-      await new Promise((ok, bad) => { q.on('data', d => { p.hash.update(d); p.have += d.length; if (!out.write(d)) { q.pause(); out.once('drain', () => q.resume()); } }); for (const e of ['end', 'close', 'error']) q.on(e, () => out.end()); out.on('error', bad); out.on('close', ok); });
+      await new Promise((ok, bad) => { q.on('data', d => { p.have += d.length; if (!out.write(d)) { q.pause(); out.once('drain', () => q.resume()); } }); for (const e of ['end', 'close', 'error']) q.on(e, () => out.end()); out.on('error', bad); out.on('close', ok); });
       if (!q.complete) throw fail(400, 'The copy was cut off.'); if (p.have !== size) throw fail(400, 'The file changed while it was copied.');
-      const sha256 = p.hash.digest('hex'); if (q.trailers['x-sha256'] !== sha256) throw fail(422, 'The file did not arrive whole, so the one that was there stays.'); // what the sender read, against what is here
+      const sha256 = (await patient(r, p, sum(p.file, undefined, p))).digest('hex'); if (q.trailers['x-sha256'] !== sha256) throw fail(422, 'The file did not arrive whole, so the one that was there stays.'); // what the sender read, against what is on the disk here
       may(); const was = o.get('was'); if (was) { const s = fs.existsSync(to) && fs.statSync(to); if ((s ? `${s.size},${Math.round(s.mtimeMs)}` : 'none') !== was) throw fail(409, 'That file was changed there in the meantime.'); }
       if (!WIN && program(p.file)) fs.chmodSync(p.file, 0o755); fs.mkdirSync(path.dirname(to), { recursive: true }); try { fs.renameSync(p.file, to); } catch (e) { if (e.code !== 'EXDEV') throw e; const near = to + '.uniroof-part'; try { fs.copyFileSync(p.file, near); fs.renameSync(near, to); } catch (e) { fs.rmSync(near, { force: true }); throw e; } } const t = Number(o.get('time')); if (t) fs.utimesSync(to, new Date(t), new Date(t)); this.clear(p.file);
       this.parts.set(key, { have: size, sha256, at: Date.now() }); return sha256; // enough to answer the sender again, should it miss the first answer
@@ -382,7 +390,7 @@ class Remote {
     check(); fs.mkdirSync(path.dirname(to), { recursive: true }); check(); const part = to + '.uniroof-part'; let as = '', have = 0, met = false, own = false; // own: the part was made by this copy
     const once = () => this.steady(async () => {
       check(); const s = own && fs.lstatSync(part, { throwIfNoEntry: false }); if (own && !s?.isFile()) { own = false; as = ''; have = 0; }
-      const r = await this.request('GET', `/file?path=${encodeURIComponent(from)}&sum=1${as ? `&from=${have}&as=${as}` : ''}`, undefined, { ms: T.still + have / 20000, agent: this.bulk }); met = true; const at = Number(r.headers['x-from']) || 0; as = r.headers['x-as'] || ''; const size = r.headers['x-size'] === undefined ? at + Number(r.headers['content-length']) : Number(r.headers['x-size']); // before it sends the rest, the other side reads what is here already
+      const r = await this.request('GET', `/file?path=${encodeURIComponent(from)}&sum=1${as ? `&from=${have}&as=${as}` : ''}`, undefined, { ms: T.still, agent: this.bulk }); met = true; const at = Number(r.headers['x-from']) || 0; as = r.headers['x-as'] || ''; const size = r.headers['x-size'] === undefined ? at + Number(r.headers['content-length']) : Number(r.headers['x-size']);
       check(); if (!at) fs.rmSync(part, { force: true }); const out = fs.createWriteStream(part, { flags: at ? 'r+' : 'wx', start: at }); out.once('open', () => { own = true; }); const closed = new Promise(y => out.once('close', y)); try { await require('node:stream/promises').pipeline(r, out); } finally { await closed; have = own && as && fs.existsSync(part) ? fs.statSync(part).size : 0; }
       if (fs.statSync(part).size !== size || r.headers['x-size'] !== undefined && r.trailers['x-sha256'] !== (await sum(part)).digest('hex')) throw Object.assign(new Error(`${from} did not arrive whole. Nothing was changed here.`), { code: 'bad' }); // an older version sends no sum
     }, { over: w => !on() || w > (met ? T.copy : T.meet), moved: () => have });

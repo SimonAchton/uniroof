@@ -144,7 +144,7 @@ class Hub extends EventEmitter {
     this.sendUser(id, last.text, last.files || [], { boost: true });
   }
   enqueue(c, job) {
-    const s = this.state(c.id); job.item.queued = s.busy; job.from ||= far.getStore(); if (job.from?.over) { this.put(c.id, { ...job.item, queued: false, cancelled: true }); job.taken?.(); this.changed(c); return; }
+    const s = this.state(c.id); job.item.queued = s.busy || !!this.closing; job.from ||= far.getStore(); if (job.from?.over) { this.put(c.id, { ...job.item, queued: false, cancelled: true }); job.taken?.(); this.changed(c); return; }
     if (job.from?.ask && !['ask', 'plan'].includes(c.mode)) { this.update(c.id, { mode: 'ask' }); this.put(c.id, { kind: 'note', text: `Set to Ask first, because this message comes from ${job.from.name}, which may not change this computer without asking.` }); }
     if (c.autoTitle && job.item.kind === 'user') { const own = job.item.text.replace(/^(From .+:\n)?(>.*(\n|$))+/gm, ''); const t = oneLine(own.trim() || job.item.text, 48); if (t) c.title = t; } // named after the question, not after what it quotes
     this.put(c.id, job.item); s.queue.push(job); c.archived = false; this.changed(c, true); far.exit(() => this.next(c));
@@ -183,7 +183,7 @@ class Hub extends EventEmitter {
     else if (lines.length) job.text = `[Conversation so far, carried over from an earlier part of this chat. Continue it naturally.]\n\n${lines.join('\n\n')}\n\n[End of the carried-over part. The new message:]\n\n${job.text}`;
   }
   async next(c, again) {
-    const s = this.state(c.id); if (!again && (s.busy || !s.queue.length)) return;
+    const s = this.state(c.id); if (!again && (s.busy || !s.queue.length)) return; if (this.closing && s.queue.some(j => j.taken)) return; // closing ends the turn: a result from elsewhere is read after the next start, not now
     const job = again || s.queue.shift(); const jobs = [job]; s.busy = true;
     if (!again && job.isReply) while (s.queue[0]?.isReply) { const j = s.queue.shift(); jobs.push(j); if (j.from?.ask && !job.from?.ask || !job.from) job.from = j.from; job.text += '\n\n' + j.text; job.files = [...job.files, ...j.files]; job.depth = Math.max(job.depth, j.depth); } // answers that arrived together are read together
     s.turn = { job, answer: '', stopped: false }; const raw = job.raw ??= job.text; const given = job.given ??= job.files;

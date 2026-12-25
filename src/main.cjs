@@ -62,7 +62,7 @@ app.on('window-all-closed', () => app.quit());
 // Everything is saved and every program we started is ended, then the process stops at once: waiting for the system to tidy up shells can hang and would block the next start.
 let leaving = false;
 app.on('will-quit', async e => {
-  if (!hub || leaving) return; leaving = true; e.preventDefault(); hub.store.flush(); const pids = [...hub.providers.gpt.pids(), ...hub.terminals.pids(), ...Object.values(hub.providers).filter(x => x instanceof Acp).flatMap(x => x.pids())].filter(Boolean);
+  if (!hub || leaving) return; leaving = hub.closing = true; e.preventDefault(); hub.store.flush(); const pids = [...hub.providers.gpt.pids(), ...hub.terminals.pids(), ...Object.values(hub.providers).filter(x => x instanceof Acp).flatMap(x => x.pids())].filter(Boolean);
   const kill = endAll(pids);
   hub.providers.claude.closeAll(); peer.stop(); hub.team.quit(); const others = hub.computers.quit(); await Promise.race([Promise.all([kill, others, ...hub.browser.sessions().map(s => { s.flushStorageData(); return s.cookies.flushStore(); })]).catch(() => {}), new Promise(r => setTimeout(r, 3000))]);
   hub.store.flush(); process.kill(process.pid, 'SIGKILL');
