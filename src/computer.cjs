@@ -12,7 +12,7 @@ const PORT = 47616; const FIND = 47615; const VERSION = 1; const WIN = process.p
 const hash = b => crypto.createHash('sha256').update(b).digest('hex'); const sleep = ms => new Promise(r => setTimeout(r, ms));
 const fail = (code, message) => Object.assign(new Error(message), { status: code });
 // How long things wait, in milliseconds. A weak Wi-Fi line has gaps of minutes, so what may be repeated is repeated quietly: after 3 s, later every 30 s.
-const T = { first: 3000, most: 30000, reach: 7000, answer: 40000, alive: 15000, wait: 300000, soon: 45000, start: 600000, after: 900000, meet: 180000, copy: 600000, still: 60000, keep: 3600000, end: 10000 };
+const T = { first: 3000, most: 30000, reach: 7000, answer: 40000, alive: 15000, wait: 300000, soon: 45000, start: 600000, after: 900000, meet: 180000, copy: 600000, still: 60000, keep: 3600000, end: 10000, known: 47 * 36e5 };
 // The line failed, not the request: no answer came, so nothing is known about the other side. A file that cannot be read here is not such a case.
 const broken = e => !e.status && /^(away|other|slow|cut|closed|ECONN\w*|EPIPE|ETIMEDOUT|ENET\w*|EHOST\w*|ENOTFOUND|EAI_AGAIN|EADDRNOTAVAIL|EPROTO|ERR_STREAM_PREMATURE_CLOSE|ERR_SSL\w*|ERR_TLS\w*)$/.test(e.code || '');
 const alive = s => s.setKeepAlive(true, T.alive); // the system asks after 15 quiet seconds and gives up after ten more: a dead line is noticed, a short gap survived
@@ -93,9 +93,13 @@ const program = f => { const b = Buffer.alloc(4); const h = fs.openSync(f, 'r');
 const KEYS = 48 * 36e5; // how long a start is remembered
 // Puts a file in its place in one step: whoever reads it finds the old one or the new one, never a half.
 function whole(file, text) { const t = file + '.new'; const h = fs.openSync(t, 'w', 0o600); try { fs.writeFileSync(h, text); fs.fsyncSync(h); } finally { fs.closeSync(h); } fs.renameSync(t, file); }
-const sum = async (file, end, p) => { const h = crypto.createHash('sha256'); if (end !== 0) for await (const d of fs.createReadStream(file, end ? { end: end - 1 } : {})) { h.update(d); if (p) p.at = Date.now(); if (p?.over?.()) break; } return h; }; // p.at: when it last got on; over: nobody waits for it any more
+const opened = fd => ({ fd, fs: { open: fs.open, read: fs.read, close: (_, ok) => process.nextTick(ok, null) } }); // for reading an open file more than once: who opened it closes it
+const gone = s => new Promise(ok => { if (s.closed) return ok(); s.once('close', ok); s.destroy(); }); // when the last piece asked from the disk is here: only then its file may be closed
+const sum = async (file, end, p, fd) => { const h = crypto.createHash('sha256'); if (end === 0) return h; const s = fs.createReadStream(file, { start: 0, ...(end ? { end: end - 1 } : {}), ...(fd === undefined ? {} : opened(fd)) }); try { for await (const d of s) { h.update(d); if (p) p.at = Date.now(); if (p?.over?.()) break; } } finally { await gone(s); } return h; }; // p.at: when it last got on; over: nobody waits for it any more; fd: the file as it was opened, also when another one has its name by now
 // Work that can take long before there is an answer. As long as it gets on, the other side hears so every few seconds and does not give up, however long it takes.
 const patient = (r, p, work) => { let at; const t = setInterval(() => { if (p.at !== at && !r.headersSent && !r.destroyed) { at = p.at; r.writeProcessing(); } }, T.still / 6); return work.finally(() => clearInterval(t)); };
+const unchanged = (fd, s) => { const n = fs.fstatSync(fd); return n.size === s.size && n.mtimeMs === s.mtimeMs; };
+const BUILD = (() => { try { return JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'build.json'), 'utf8')).build; } catch { return undefined; } })(); // written by build.cjs: which version this is
 const PARTS = '.uniroof-parts'; // in the shared folder: files that are on their way
 class Worker {
   // log: a file that remembers which starts were taken, so that none is taken twice, also after Uniroof was started again here.
@@ -135,7 +139,7 @@ class Worker {
   }
   async info() {
     if (this.gpu === undefined) this.gpu = (WIN ? await ps('(Get-CimInstance Win32_VideoController | Where-Object AdapterRAM).Name -join ", "') : MAC ? await ask('/bin/sh', ['-c', "system_profiler SPDisplaysDataType | awk -F': ' '/Chipset Model/{print $2}' | paste -sd, -"]) : await ask('/bin/sh', ['-c', "lspci 2>/dev/null | sed -n 's/.*\\(VGA\\|3D\\)[^:]*: //p' | paste -sd, -"])).out;
-    const c = os.cpus(); return { name: os.hostname().replace(/\.local$/, ''), system: WIN ? os.version() : MAC ? 'macOS' : 'Linux', platform: process.platform, arch: os.arch(), cpu: c[0]?.model.trim(), cores: c.length, memoryGB: Math.round(os.totalmem() / 2 ** 30), freeGB: Math.round(await free() / 2 ** 30), gpu: this.gpu, folder: this.root, shell: WIN ? 'PowerShell' : MAC ? 'zsh' : 'sh', running: this.running() };
+    const c = os.cpus(); return { name: os.hostname().replace(/\.local$/, ''), system: WIN ? os.version() : MAC ? 'macOS' : 'Linux', platform: process.platform, arch: os.arch(), cpu: c[0]?.model.trim(), cores: c.length, memoryGB: Math.round(os.totalmem() / 2 ** 30), freeGB: Math.round(await free() / 2 ** 30), gpu: this.gpu, folder: this.root, shell: WIN ? 'PowerShell' : MAC ? 'zsh' : 'sh', uniroof: BUILD, running: this.running() };
   }
   running() { return [...this.jobs.values()].filter(j => j.state === 'running').map(j => ({ id: j.id, command: j.command, by: j.by, started: j.started, waiting: j.waiting })); }
   // may: asks somebody at this computer first; the time starts when they have said yes.
@@ -292,13 +296,14 @@ class Host {
     }
     if (q.method === 'GET' && u.pathname === '/screen') { can('screen', 'see'); const b = await w.screen(); now(); can('screen', 'see'); this.peek(guest); this.told({ type: 'screen', name: guest.name }); r.writeHead(200, { 'content-type': 'image/png' }); return r.end(b); }
     if (q.method === 'GET' && u.pathname === '/file') { can('files', 'read'); const f = w.inside(u.searchParams.get('path')); if (!fs.existsSync(f) || !fs.statSync(f).isFile()) throw fail(404, 'There is no such file.');
-      const s = fs.statSync(f); const as = `${s.size},${Math.round(s.mtimeMs)}`; const from = u.searchParams.get('as') === as ? Math.min(Math.max(Math.floor(Number(u.searchParams.get('from'))) || 0, 0), s.size) : 0; // goes on where a copy stopped, if it is still the same file
-      if (u.searchParams.has('sum')) { // the sum of the whole file comes after it, so that the other side can check it before it replaces anything
-        const p = { over: () => r.destroyed }; const h = await patient(r, p, sum(f, from, p)); if (r.destroyed) return; let n = from; r.writeHead(200, { 'content-type': 'application/octet-stream', 'x-size': s.size, 'x-from': from, 'x-as': as, trailer: 'x-sha256' }); r.flushHeaders(); // first what the other side has already
-        try { if (from < s.size) for await (const d of fs.createReadStream(f, { start: from, end: s.size - 1 })) { if (r.destroyed) return; h.update(d); n += d.length; if (!r.write(d)) await new Promise(ok => { const go = () => { r.off('drain', go); r.off('close', go); ok(); }; r.on('drain', go); r.on('close', go); if (r.destroyed) go(); }); } } catch { return r.destroy(); }
-        if (n !== s.size) return r.destroy(); r.addTrailers({ 'x-sha256': h.digest('hex') }); return r.end();
+      const sums = u.searchParams.has('sum'), fd = sums ? fs.openSync(f, 'r') : null; try { // one opened file from the check to the last byte: another one that gets its name meanwhile is not mixed in
+      const s = sums ? fs.fstatSync(fd) : fs.statSync(f); const as = `${s.size},${Math.round(s.mtimeMs)}`; const from = u.searchParams.get('as') === as ? Math.min(Math.max(Math.floor(Number(u.searchParams.get('from'))) || 0, 0), s.size) : 0; // goes on where a copy stopped, if it is still the same file
+      if (sums) { // the sum of the whole file comes after it, so that the other side can check it before it replaces anything
+        const p = { over: () => r.destroyed }; const h = await patient(r, p, sum(f, from, p, fd)); if (r.destroyed) return; let n = from; r.writeHead(200, { 'content-type': 'application/octet-stream', 'x-size': s.size, 'x-from': from, 'x-as': as, trailer: 'x-sha256' }); r.flushHeaders(); // first what the other side has already
+        const file = from < s.size && fs.createReadStream(f, { ...opened(fd), start: from, end: s.size - 1 }); try { if (file) for await (const d of file) { if (r.destroyed) return; h.update(d); n += d.length; if (!r.write(d)) await new Promise(ok => { const go = () => { r.off('drain', go); r.off('close', go); ok(); }; r.on('drain', go); r.on('close', go); if (r.destroyed) go(); }); } } catch { return r.destroy(); } finally { if (file) await gone(file); }
+        if (n !== s.size || !unchanged(fd, s)) return r.destroy(); r.addTrailers({ 'x-sha256': h.digest('hex') }); return r.end();
       }
-      r.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': s.size - from, 'x-from': from, 'x-as': as }); return from === s.size ? r.end() : fs.createReadStream(f, { start: from, end: s.size - 1 }).on('error', () => r.destroy()).pipe(r); }
+      r.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': s.size - from, 'x-from': from, 'x-as': as }); return from === s.size ? r.end() : fs.createReadStream(f, { start: from, end: s.size - 1 }).on('error', () => r.destroy()).pipe(r); } finally { if (sums) fs.closeSync(fd); } }
     if (q.method === 'GET' && u.pathname === '/media') { can('chats', 'read'); const f = this.hooks.media?.(may, u.searchParams.get('path')); if (!f || !fs.existsSync(f)) throw fail(404, 'There is no such picture.'); r.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': fs.statSync(f).size }); return fs.createReadStream(f).on('error', () => r.destroy()).pipe(r); }
     throw fail(404, 'That is not something this version can do.');
   }
@@ -372,17 +377,17 @@ class Remote {
   async screen() { const l = []; for await (const b of await this.request('GET', '/screen')) l.push(b); return Buffer.concat(l); }
   // Copies go on where they stopped. An older version on the other side cannot do that: there the file starts again from the beginning.
   async send(from, to, was, on = () => true) { // was: how the file there has to look still, as size,time or none; on: whether it is still wanted
-    let id, as, have = 0, tried = false; const once = () => this.steady(async () => {
-      const s = fs.statSync(from); const time = Math.round(s.mtimeMs); if (as !== `${s.size},${time}`) { as = `${s.size},${time}`; id = crypto.randomBytes(16).toString('hex'); have = 0; }
+    let id, as, have = 0, tried = false; const once = () => this.steady(async () => { const fd = fs.openSync(from, 'r'); try { // read as it was opened, also when another file gets its name meanwhile
+      const s = fs.fstatSync(fd); const time = Math.round(s.mtimeMs); if (as !== `${s.size},${time}`) { as = `${s.size},${time}`; id = crypto.randomBytes(16).toString('hex'); have = 0; }
       if (tried) {
         const p = await this.post('/part', { id }).catch(e => { if (e.status !== 404) throw e; }); have = p?.have || 0;
         if (!p) { const [f] = await this.post('/list', { path: to }); if (f?.path === '' && f.size === s.size && Math.abs(f.time - time) <= 2000 && `${f.size},${f.time}` !== was) return; } // it had arrived, only the answer was lost
       }
-      const h = await sum(from, have); let n = have, sha256; const all = () => sha256 ??= h.digest('hex'); // what is there already is only read here, for the check at the end
-      const file = fs.createReadStream(from, { start: have }); const f = new Transform({ transform(d, _, next) { h.update(d); n += d.length; next(null, d); } }); f.on('error', () => {}); file.on('error', e => f.destroy(e)).pipe(f);
+      const h = await sum(from, have, undefined, fd); let n = have, sha256; const all = () => sha256 ??= h.digest('hex'); // what is there already is only read here, for the check at the end
+      const file = have < s.size ? fs.createReadStream(from, { ...opened(fd), start: have, end: s.size - 1 }) : new PassThrough().end(); const f = new Transform({ transform(d, _, next) { h.update(d); n += d.length; next(null, d); }, flush(next) { next(unchanged(fd, s) ? null : Object.assign(new Error('The file changed while it was copied.'), { status: 422 })); } }); f.on('error', () => {}); file.on('error', e => f.destroy(e)).pipe(f);
       try { const r = await this.request('POST', `/file?path=${encodeURIComponent(to)}&time=${time}&id=${id}&size=${s.size}&from=${have}${was ? '&was=' + was : ''}`, undefined, { stream: f, ms: T.still, agent: this.bulk, sha256: all, leave: () => { tried = true; } }); if (n === s.size && r.sha256 !== all()) throw new Error(`${to} did not arrive whole. The older Uniroof there had already put it in its place, so copy it again.`); }
-      catch (e) { if (e.status === 416) e = Object.assign(new Error(e.message), { code: 'cut' }); throw e; } finally { file.destroy(); f.destroy(); }
-    }, { over: w => !on() || w > (tried ? T.copy : T.meet), moved: () => have });
+      catch (e) { if (e.status === 416) e = Object.assign(new Error(e.message), { code: 'cut' }); throw e; } finally { f.destroy(); await gone(file); }
+    } finally { fs.closeSync(fd); } }, { over: w => !on() || w > (tried ? T.copy : T.meet), moved: () => have });
     try { await once(); } catch (e) { if (e.status !== 422) throw e; if (!on()) throw e; as = undefined; await once().catch(e => { throw e.status === 422 ? new Error(`${to} did not arrive whole, twice. The file that was there stays.`) : e; }); } // the other side found a difference: once more from the beginning
   }
   // check: whether this place may be written to, asked again before each step.

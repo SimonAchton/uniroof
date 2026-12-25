@@ -2,7 +2,7 @@
 # Runs the checks side by side. Usage: bash test/all.sh <output folder> [names…]; cleans up its throwaway folders.
 cd "$(dirname "$0")/.."; E="$(node -p "require('electron')")"; command -v timeout >/dev/null || timeout() { perl -e 'alarm shift; exec @ARGV' "$@"; } # macOS has no timeout
 unset ELECTRON_RUN_AS_NODE; X="${UNIROOF_TEST_SLOW:-1}" # 3 when the computer is busy with other things
-O="$1"; shift; mkdir -p "$O"; T="${*:-logic panes look chat project tools files cards peer history accounts switch dots context motion agents ideas ideasui board earlier pictures blocks boardui signinweb select shape colors computer computers line levels shutout lan remote team teamui app appui clip clipui}"
+O="$1"; shift; mkdir -p "$O"; T="${*:-logic panes look chat project tools files cards peer history accounts switch dots context motion agents ideas ideasui board earlier pictures blocks boardui signinweb select shape colors computer computers line wake levels shutout lan remote team teamui app appui clip clipui}"
 for n in $T; do case $n in
   look|chat|project|tools|cards|copy|files|accounts|dots|context|motion|agents|select|shape|colors|lan|pictures) rm -f "$O/$n.txt"; timeout $((160 * X)) "$E" test/ui-$n.cjs "$O" >"$O/$n.log" 2>&1 & ;;
   clipui) rm -f "$O/$n.txt"; timeout $((180 * X)) "$E" test/ui-clip.cjs "$O" >"$O/$n.log" 2>&1 & ;;

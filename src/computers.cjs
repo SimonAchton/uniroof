@@ -43,7 +43,7 @@ class Computers {
   // Something the user has to know, shown in the window with the computers and once as a short message. No text: it is over.
   trouble(kind, text) { if ((this.troubles[kind] || '') === (text || '')) return; if (text) { this.troubles[kind] = text; console.error(text); this.hub.emit('event', { type: 'used', text: text.replace(/\.$/, '') }); } else delete this.troubles[kind]; this.tell(); }
   state() {
-    const h = this.host; return { trouble: Object.values(this.troubles).join(' ') || undefined, list: this.s.list.map(c => ({ ...c, ...this.seen.get(c.id), jobs: [...this.jobs.values()].filter(j => j.computer === c.id && j.state !== 'queued').map(j => ({ id: j.id || j.name, command: j.command, note: j.link && (j.halted === false ? 'Not sure that it was stopped: it may still run there' : j.ends ? 'Stopping' : !j.id ? j.link.down ? 'Not started yet: the line is down, Uniroof keeps trying' : 'Starting' : j.link.down ? 'The line is down; it goes on there' : undefined) })) })),
+    const h = this.host; return { trouble: Object.values(this.troubles).join(' ') || undefined, goOn: this.s.quit === 'go on', list: this.s.list.map(c => ({ ...c, ...this.seen.get(c.id), jobs: [...this.jobs.values()].filter(j => j.computer === c.id && j.state !== 'queued').map(j => ({ id: j.id || j.name, command: j.command, note: j.link && (j.halted === false ? 'Not sure that it was stopped: it may still run there' : j.ends ? 'Stopping' : !j.id ? j.link.down ? 'Not started yet: the line is down, Uniroof keeps trying' : 'Starting' : j.link.down ? 'The line is down; it goes on there' : undefined) })) })),
       host: { on: !!h, port: h?.port, error: this.hostError, code: h?.open?.text, until: h?.open?.until, addresses: h ? addresses().map(a => a.address) : [], folder: h?.worker.root, guests: h?.guests.map(g => ({ id: g.id, name: g.name, may: level(g.may), paused: h.paused.has(g.id) })) || [], views: h ? [...h.views].map(({ guest, name, kind, peek }) => ({ guest, name, kind, peek })) : [], asking: h ? [...h.asking.values()].map(({ id, name, guest, command, folder }) => ({ id, name, guest, command, folder })) : [], running: h?.worker.running().map(j => ({ ...j, by: h.guests.find(g => g.id === j.by)?.name })) || [] } };
   }
 
@@ -146,20 +146,20 @@ class Computers {
     if (t.computer === 'here') { if (t.ends) throw new Error('It was stopped before it began.'); return got(await run()); }
     try {
       return await l.steady(async () => {
-        const late = t.again || Date.now() > t.asked + T.start; if (t.state === 'prepared') { if (t.ends) throw new Error('It was stopped before it began.'); if (late) throw new Error(`It was not started: ${name} could not be reached for ${Math.round(T.start / 60000)} minutes.`); return got(await run()); }
+        const late = t.again || Date.now() > t.asked + T.start; if (t.state === 'prepared') { if (t.ends) throw new Error('It was stopped before it began.'); if (late) throw new Error(`It was not started: ${name} could not be reached for ${Math.round(T.start / 60000)} minutes.`); if (!l.keys) l.keys = !!(await l.post('/info')).can?.keys; t.keys = l.keys; return got(await run()); }
         const i = await l.post('/info'); // it left, but no answer came: it may be running there
-        if (!i.can?.keys) throw this.unclear(t, i, name); if (!t.ends && !late) return got(await run());
-        return got(await l.post('/job', { key: t.key }).catch(async e => { if (e.status !== 404) throw e; await l.post('/stop', { key: t.key }); throw new Error(t.again ? `It was not started: Uniroof was closed before the command arrived on ${name}.` : `It was not started: the line to ${name} was gone for too long.`); })); // stopped too, so that it cannot begin after this was said
+        if (!i.can?.keys) throw this.unclear(t, i, name); const lost = !t.keys || Date.now() - t.asked > T.known; if (!lost && !t.ends && !late) return got(await run()); // lost: an unknown key proves nothing, because the Uniroof there was an older one when the command left, or it has forgotten the key by now
+        return got(await l.post('/job', { key: t.key }).catch(async e => { if (e.status !== 404) throw e; if (lost) throw this.unclear(t, i, name); await l.post('/stop', { key: t.key }); throw new Error(t.again ? `It was not started: Uniroof was closed before the command arrived on ${name}.` : `It was not started: the line to ${name} was gone for too long.`); })); // stopped too, so that it cannot begin after this was said
       }, { over: w => t.state === 'prepared' ? t.ends || w > T.start : t.quiet || w > T.after && Date.now() > t.until });
     } catch (e) {
       if (t.ends && (e.code === 'held' || t.state === 'prepared')) throw new Error('It was stopped before it began.'); if (!broken(e)) throw e;
       throw new Error(there(t) ? `The line to ${name} broke while the command was sent and did not come back, so it is not known whether it ran there. Look there before you start it again.` : `It was not started: ${name} could not be reached for ${Math.round(T.start / 60000)} minutes. ${e.message}`);
     }
   }
-  // An older version there does not know keys, so the command is not sent a second time. One with the same text there may belong to another chat, so it is only named.
+  // An older version there does not know keys, also when it has been updated since, so the command is not sent a second time. One with the same text there may belong to another chat, so it is only named.
   unclear(t, info, name) {
     const l = (info.running || []).filter(j => j.command === t.command).map(j => j.id);
-    return fail(409, `The line to ${name} broke just when the command was sent. The older Uniroof there cannot tell whether it arrived, so it was not sent again. ${l.length ? `Running there with the same text: ${l.join(', ')}. That can be this one or one of another chat.` : 'It is not running there now: it never began, or it has ended.'} Look there before you start it again.`);
+    return fail(409, `The line to ${name} broke just when the command was sent. That computer cannot tell whether it arrived, so it was not sent again. ${l.length ? `Running there with the same text: ${l.join(', ')}. That can be this one or one of another chat.` : 'It is not running there now: it never began, or it has ended.'} Look there before you start it again.`);
   }
   // One open question for minutes: the other side answers the moment the command ends. In between nothing is sent.
   async follow(t) {
@@ -277,7 +277,8 @@ class Computers {
     const more = l.filter(x => !x.error).map(x => [`### ${x.name}`, x.copied && `Copied ${x.copied.sent} files, ${x.copied.same} were already there.`, x.noShot && `No picture of the screen: ${x.noShot}`, x.files.length && `Files: ${x.files.map(f => path.relative(out, f)).join(', ')}`, x.r.out.trim() && '```\n' + cut(x.r.out.trim(), 2500) + '\n```'].filter(Boolean).join('\n')).join('\n\n');
     return { text: `${table}\n\nProcessor, graphics and memory are for the whole computer while the test ran. Everything collected is in ${out}\n\n${more}`, files: shots.slice(0, 8) };
   }
-  // Closing Uniroof ends what its chats started elsewhere; a stop that does not get through now is sent at the next start. With the setting quit: 'go on' commands run on and their results arrive after the next start.
+  // Closing Uniroof ends what its chats started elsewhere; a stop that does not get through now is sent at the next start. With goOn (the switch in the Computers window) commands run on and their results arrive after the next start; tests on several computers are ended all the same.
+  goOn(on) { this.s.quit = on ? 'go on' : undefined; this.hub.store.save(); this.tell(); }
   async quit() {
     this.host?.stop(); const l = [...this.jobs.values()].filter(j => !over(j) && (this.s.quit !== 'go on' || !j.key || j.test)); for (const j of l) j.quiet = true; await Promise.race([Promise.all(l.map(j => this.end(j))), sleep(1500)]); await sleep(0); // a result that is here already stays until its chat has read it
     for (const j of l) if (j.halted) this.jobs.delete(j.key); this.keep(); this.closed = true; for (const x of this.links.values()) x.close();
