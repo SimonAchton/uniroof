@@ -2,7 +2,7 @@
 // One project across several of the user's computers. Each computer does its own part with its own sign-ins; this one hands out work, brings back
 // the answers and keeps the files both have in step. The other side is in remote-chats.cjs (joinProject, assign, outcome).
 // A project's own part: project.team = { here: 'what this computer is for', places: [{ id: computer, use, folder: in its shared folder, project: its id there, own: it has its own files }] }
-const fs = require('node:fs'); const fsp = fs.promises; const path = require('node:path'); const os = require('node:os'); const { uid, NAMES } = require('./hub.cjs'); const { DIR: BRIEF } = require('./brief.cjs');
+const fs = require('node:fs'); const fsp = fs.promises; const path = require('node:path'); const os = require('node:os'); const { uid, NAMES } = require('./hub.cjs'); const { DIR: BRIEF } = require('./brief.cjs'); const { broken } = require('./computer.cjs');
 const LEFT = new Set(['.git', '.claude', '.codex', '.mcp.json', 'node_modules', '.venv', '__pycache__', '.ds_store', 'thumbs.db']); const EXACT = new Set(['Intermediate', 'DerivedDataCache', 'Saved']); // made again on each computer, or settings that must not travel
 // Compared the way Windows and macOS compare names: without case, without dots and spaces at the end or signs that cannot be seen, and by the short names Windows gives.
 const SKIP = { has: n => { const s = String(n).replace(/[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g, '').toLowerCase().replace(/[. ]+$/, ''); return EXACT.has(n) || LEFT.has(s) || /^(git|claude|codex|mcp|node_m)[0-9a-f]*~\d/.test(s); } };
@@ -190,7 +190,7 @@ class Team {
             let to = this.computers.under(p.cwd, f.path); this.computers.mine({ cwd: p.cwd, projectId: p.id }, f.path); if (check?.hit(to)) { b.l[f.path] = [h?.size ?? -1, h?.time ?? 0, f.size, f.time, 2]; return add(r.closed, f.path); } const was = b.l[f.path]; let rel = f.path;
             if (h && !(was && !was[4] && was[0] === h.size && same(was[1], h.time))) { const e = path.extname(f.path); const base = f.path.slice(0, f.path.length - e.length); for (let i = 1; ; i++) { rel = `${base} (${fine(this.name(x.id))}${i > 1 ? ' ' + i : ''})${e}`; if (!this.now(p, rel)) break; } to = this.computers.under(p.cwd, rel); }
             const was0 = rel === f.path ? h : null; await link.fetch(`${x.folder}/${f.path}`, to, f.time, () => { const n = this.now(p, rel); return n ? !!was0 && n.size === was0.size && n.time === was0.time : !was0; }); const s = this.now(p, rel); if (rel === f.path) { b.l[rel] = [s.size, s.time, f.size, f.time]; add(r.came, rel); } else { b.l[f.path] = [h.size, h.time, f.size, f.time, 1]; add(r.beside, rel); } // 1: two versions, until one is sent on purpose or changed here
-          } catch (e) { if (e.code === 'moved' && again < 3) return one(f, again + 1); if (['away', 'slow', 'other'].includes(e.code) || e.status === 403) throw e; add(r.bad, `${f.path} (${e.message})`); }
+          } catch (e) { if (e.code === 'moved' && again < 3) return one(f, again + 1); if (broken(e) || e.status === 403) throw e; add(r.bad, `${f.path} (${e.message})`); }
         }; await each(todo, 4, f => one(f));
       } finally { b.save(); } return r;
     });

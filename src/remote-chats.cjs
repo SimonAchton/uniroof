@@ -75,7 +75,7 @@ function chats(hub, api, data) {
   };
   const quiet = e => ['chat', 'removed', 'project-removed'].includes(e.type) || e.type === 'item' && !!(e.item.outcome || e.item.kind === 'peer' && e.item.cancelled); // all that a computer in the same project needs to hear
   function join({ pipe, guest, may, team }) {
-    const me = { name: guest.name, ask: may.chats !== 'full', over: false, terms: new Set(), typed: new Set() }; if (!working.has(guest.id)) working.set(guest.id, new Set()); working.get(guest.id).add(me); const can = calls(guest, may, me); const tell = e => { if (team && !quiet(e)) return; const x = event(e); if (x && (may.chats === 'full' || !x.type.startsWith('term'))) pipe.say(x); }; hub.on('event', tell); pipe.on('close', () => hub.off('event', tell));
+    const me = { name: guest.name, guest: guest.id, ask: may.chats !== 'full', over: false, terms: new Set(), typed: new Set() }; if (!working.has(guest.id)) working.set(guest.id, new Set()); working.get(guest.id).add(me); const can = calls(guest, may, me); const tell = e => { if (team && !quiet(e)) return; const x = event(e); if (x && (may.chats === 'full' || !x.type.startsWith('term'))) pipe.say(x); }; hub.on('event', tell); pipe.on('close', () => hub.off('event', tell));
     pipe.on('message', async m => {
       if (!Number.isInteger(m?.id) || !Array.isArray(m.args)) return; const say = v => pipe.say({ reply: m.id, ...v });
       if (!Object.hasOwn(can, m.name)) return say({ error: 'That is not possible from another computer, or not allowed there.' });

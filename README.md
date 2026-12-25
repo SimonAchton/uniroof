@@ -82,6 +82,7 @@ Good to know before you pair:
 
 - With full control, the other computer can do anything the signed-in person can. Pair only computers you control. Copied files stay inside one shared folder; commands are not limited to it.
 - A locked screen, Windows' own permission prompts and programs running as administrator cannot be controlled.
+- A weak network is fine. A command starts once, keeps running there when the line breaks, and its result arrives when it ends; a copy goes on where it stopped. While a command runs, one connection stays open and quiet. If Uniroof here crashes or the computer restarts, it picks up the running commands at its next start; when you close it, they are stopped.
 - Chats ask before they use another computer, unless you choose otherwise or the chat has full access.
 - The computer being used shows who is using it, with a Stop button (in a terminal, press Ctrl+C). Stop ends everything other computers started here, commands, chat turns and terminals, and keeps all of them out until you press Allow again. Remove a computer at any time from either side.
 - The connection is encrypted, and each computer recognises the other by its own key.
@@ -102,7 +103,7 @@ npm start
 
 For another coding agent, install its own program and sign in to it once; the app finds it on your PATH. Gemini CLI now serves paid API keys and Code Assist only; with a Google account use Antigravity CLI (`agy`).
 
-`node build.cjs` makes the program for the computer it runs on. Each system builds its own. That copy contains Anthropic's program and is for your own use; on Windows, `node build.cjs share` makes the zip that may be passed on.
+`node build.cjs` makes the program for the computer it runs on. Each system builds its own. That copy contains Anthropic's program and is for your own use. `node build.cjs out <new folder>` puts it in a folder of its own, to try it beside the one in use. On Windows, `node build.cjs share` makes the zip that may be passed on.
 
 | System | Result |
 |---|---|

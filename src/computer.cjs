@@ -11,6 +11,11 @@ const fs = require('node:fs'), path = require('node:path'), os = require('node:o
 const PORT = 47616; const FIND = 47615; const VERSION = 1; const WIN = process.platform === 'win32', MAC = process.platform === 'darwin';
 const hash = b => crypto.createHash('sha256').update(b).digest('hex'); const sleep = ms => new Promise(r => setTimeout(r, ms));
 const fail = (code, message) => Object.assign(new Error(message), { status: code });
+// How long things wait, in milliseconds. A weak Wi-Fi line has gaps of minutes, so what may be repeated is repeated quietly: after 3 s, later every 30 s.
+const T = { first: 3000, most: 30000, reach: 7000, answer: 40000, alive: 15000, wait: 300000, soon: 45000, start: 600000, after: 900000, meet: 180000, copy: 600000, still: 60000, keep: 3600000 };
+// The line failed, not the request: no answer came, so nothing is known about the other side. A file that cannot be read here is not such a case.
+const broken = e => !e.status && /^(away|other|slow|cut|ECONN\w*|EPIPE|ETIMEDOUT|ENET\w*|EHOST\w*|ENOTFOUND|EAI_AGAIN|EADDRNOTAVAIL|EPROTO|ERR_STREAM_PREMATURE_CLOSE|ERR_SSL\w*|ERR_TLS\w*)$/.test(e.code || '');
+const alive = s => s.setKeepAlive(true, T.alive); // the system asks after 15 quiet seconds and gives up after ten more: a dead line is noticed, a short gap survived
 
 // --- keys and pairing ----------------------------------------------------------------------------------------------
 const der = (tag, ...parts) => { const b = Buffer.concat(parts); const n = b.length; return Buffer.concat([Buffer.from(n < 128 ? [tag, n] : n < 256 ? [tag, 0x81, n] : [tag, 0x82, n >> 8, n & 255]), b]); };
@@ -85,8 +90,18 @@ $o=New-Object Drawing.Bitmap ([int]($b.Width*$s)),([int]($b.Height*$s)); $h=[Dra
 // Windows does not keep the mark that says a file is a program, so a copied one gets it back.
 const program = f => { const b = Buffer.alloc(4); const h = fs.openSync(f, 'r'); try { fs.readSync(h, b, 0, 4, 0); } finally { fs.closeSync(h); } return b.toString('latin1', 0, 2) === '#!' || ['7f454c46', 'cffaedfe', 'cafebabe', 'cefaedfe'].includes(b.toString('hex')); };
 
+const PARTS = '.uniroof-parts'; // in the shared folder: files that are on their way
 class Worker {
-  constructor(root) { this.root = root; this.jobs = new Map(); this.seq = 0; this.changed = () => {}; }
+  // log: a file that remembers which starts were taken, so that none is taken twice, also after Uniroof was started again here.
+  constructor(root, log) { this.root = root; this.jobs = new Map(); this.seq = 0; this.changed = () => {}; this.boot = crypto.randomBytes(2).toString('hex'); this.log = log; this.keys = new Map(); try { const l = fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).slice(-2000); for (const k of l) this.keys.set(k, null); fs.writeFileSync(log, l.map(k => k + '\n').join('')); } catch { /* none yet */ } }
+  // key: made by the sender for one start. The same key is the same start, however often it arrives.
+  keyed(by, key) { if (key === undefined) return null; if (!/^[\w-]{8,64}$/.test(key)) throw fail(400, 'That was not understood.'); return `${by} ${key}`; }
+  took(name, id) { this.keys.set(name, id); if (this.keys.size > 5000) this.keys.delete(this.keys.keys().next().value); if (this.log) try { fs.appendFileSync(this.log, name + '\n', { mode: 0o600 }); } catch { /* it still counts until Uniroof is closed */ } }
+  // The job a question is about. 404: never heard of it. 410: it was started here, but its result is gone.
+  which({ id, key }, by) {
+    const name = this.keyed(by, key); if (name && this.keys.has(name)) { const at = this.keys.get(name); if (!this.jobs.has(at)) throw fail(410, at === 'stopped' ? 'It was stopped before it began.' : 'That command was started here, but its result is gone: Uniroof was closed here since, or it ended long ago.'); id = at; }
+    else if (name && id === undefined || this.jobs.get(id)?.by !== by) throw fail(404, 'There is no such command.'); return id;
+  }
   // Only real files and folders inside the shared folder; a link that leads out of it does not count.
   inside(rel) {
     fs.mkdirSync(this.root, { recursive: true }); const root = fs.realpathSync(this.root); rel = String(rel || '.').replace(/\\/g, '/'); const full = path.resolve(root, rel); const within = p => p === root || p.startsWith(root + path.sep);
@@ -99,10 +114,11 @@ class Worker {
   }
   running() { return [...this.jobs.values()].filter(j => j.state === 'running').map(j => ({ id: j.id, command: j.command, by: j.by, started: j.started, waiting: j.waiting })); }
   // may: asks somebody at this computer first; the time starts when they have said yes.
-  run({ command, folder, seconds }, by = '', may) {
+  run({ command, folder, seconds, key }, by = '', may) {
+    const name = this.keyed(by, key); if (name && this.keys.has(name)) return { ...this.job(this.which({ key }, by)), again: true };
     if (typeof command !== 'string' || !command.trim()) throw fail(400, 'No command was given.'); if (this.running().length >= 12) throw fail(429, 'Twelve commands are already running there.');
     const cwd = this.inside(folder); fs.mkdirSync(cwd, { recursive: true }); const limit = Math.min(Math.max(Number(seconds) || 120, 1), 4 * 3600);
-    const j = { id: 'j' + ++this.seq, command, folder: cwd, by, started: Date.now(), state: 'running', waiting: !!may, out: '', cpu: [], gpu: [], memory: 0 }; this.jobs.set(j.id, j); j.done = new Promise(r => { j.finish = r; }); let t;
+    const j = { id: `j${++this.seq}-${this.boot}`, command, folder: cwd, by, started: Date.now(), state: 'running', waiting: !!may, out: '', cpu: [], gpu: [], memory: 0 }; this.jobs.set(j.id, j); j.done = new Promise(r => { j.finish = r; }); if (name) this.took(name, j.id); let t;
     const end = j.end = (state, exit) => { if (j.state !== 'running') return; j.state = state; j.waiting = false; j.exit = exit; j.ended = Date.now(); clearTimeout(t); j.finish(); this.changed(); for (const k of [...this.jobs.keys()].slice(0, -60)) if (this.jobs.get(k).state !== 'running') this.jobs.delete(k); };
     const begin = () => {
     if (j.state !== 'running') return; j.waiting = false; j.started = Date.now(); const p = j.p = WIN ? spawn(POWERSHELL, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', `[Console]::OutputEncoding=[Text.Encoding]::UTF8; $ProgressPreference='SilentlyContinue'\n${command}\nif ($null -ne $LASTEXITCODE) { exit $LASTEXITCODE }`], { cwd, env: cleanEnv(), windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
@@ -126,7 +142,7 @@ class Worker {
     const j = this.jobs.get(id); if (!j) throw fail(404, 'There is no such command.'); const avg = l => l.length ? Math.round(l.reduce((a, b) => a + b) / l.length) : null, top = l => l.length ? Math.max(...l) : null;
     return { id, command: j.command, state: j.state, waiting: j.waiting, exit: j.exit, seconds: Math.round(((j.ended || Date.now()) - j.started) / 100) / 10, out: j.out, use: { cpu: avg(j.cpu), cpuTop: top(j.cpu), memoryGB: Math.round(j.memory * 10) / 10, gpu: avg(j.gpu), gpuTop: top(j.gpu), videoGB: j.video ? Math.round(j.video * 10) / 10 : null } };
   }
-  async wait(id, ms) { const j = this.jobs.get(id); if (j?.state === 'running') { let t; await Promise.race([j.done, new Promise(r => { t = setTimeout(r, Math.min(ms || 0, 25000)); })]); clearTimeout(t); } return this.job(id); }
+  async wait(id, ms, gone) { const j = this.jobs.get(id); if (j?.state === 'running') { let t; await Promise.race([j.done, new Promise(r => { t = setTimeout(r, Math.min(ms || 0, 600000)); }), ...(gone ? [gone] : [])]); clearTimeout(t); } return this.job(id); } // gone: the one who asked hung up
   stop(id, why = 'stopped') {
     const j = this.jobs.get(id); if (!j || j.state !== 'running') return; j.why = why; if (!j.p) return j.end(why, null);
     if (WIN) execFile(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe'), ['/T', '/F', '/PID', String(j.p.pid)], { windowsHide: true }, () => {}); else { try { process.kill(-j.p.pid, 'SIGTERM'); } catch { /* ended */ } setTimeout(() => { if (j.state === 'running') try { process.kill(-j.p.pid, 'SIGKILL'); } catch { /* ended */ } }, 3000).unref(); }
@@ -135,7 +151,7 @@ class Worker {
   list(rel, skip) { // skip: leaves out what is made again on each computer (team.cjs)
     // every file under a folder, with size and time, so that only what changed is copied
     const top = this.inside(rel); const out = []; if (!fs.existsSync(top)) return out; if (fs.statSync(top).isFile()) { const s = fs.statSync(top); return [{ path: '', size: s.size, time: Math.round(s.mtimeMs) }]; }
-    const todo = ['']; while (todo.length) { const d = todo.pop(); for (const e of fs.readdirSync(path.join(top, d), { withFileTypes: true })) { if (skip?.has(e.name)) continue; const p = d ? d + '/' + e.name : e.name; if (e.isDirectory()) todo.push(p); else if (e.isFile() && !e.name.endsWith('.uniroof-part')) { const s = fs.statSync(path.join(top, p)); out.push({ path: p, size: s.size, time: Math.round(s.mtimeMs) }); if (out.length > 200000) throw fail(413, 'That folder has more than 200,000 files.'); } } }
+    const todo = ['']; while (todo.length) { const d = todo.pop(); for (const e of fs.readdirSync(path.join(top, d), { withFileTypes: true })) { if (skip?.has(e.name) || e.name === PARTS) continue; const p = d ? d + '/' + e.name : e.name; if (e.isDirectory()) todo.push(p); else if (e.isFile() && !e.name.endsWith('.uniroof-part')) { const s = fs.statSync(path.join(top, p)); out.push({ path: p, size: s.size, time: Math.round(s.mtimeMs) }); if (out.length > 200000) throw fail(413, 'That folder has more than 200,000 files.'); } } }
     return out;
   }
   // The screen as fast as this system hands out pictures; only used where Uniroof itself does not run.
@@ -194,7 +210,7 @@ async function pictures({ pipe, may, host }) {
 class Host {
   constructor(dir, { root = path.join(os.homedir(), 'Uniroof Shared'), told = () => {}, hooks = {}, first = 'ask' } = {}) { // hooks: what only Uniroof itself can do (chats, screen, media, attach)
     this.hooks = hooks; this.first = first; this.views = new Set(); this.asking = new Map(); this.paused = new Set();
-    this.dir = dir; this.me = identity(dir); this.file = path.join(dir, 'guests.json'); try { this.guests = JSON.parse(fs.readFileSync(this.file, 'utf8')); } catch { this.guests = []; } this.worker = new Worker(root); this.told = told; this.worker.changed = () => told({ type: 'jobs' });
+    this.dir = dir; this.me = identity(dir); this.file = path.join(dir, 'guests.json'); try { this.guests = JSON.parse(fs.readFileSync(this.file, 'utf8')); } catch { this.guests = []; } this.worker = new Worker(root, path.join(dir, 'started.txt')); this.parts = new Map(); this.told = told; this.worker.changed = () => told({ type: 'jobs' });
   }
   save() { fs.writeFileSync(this.file, JSON.stringify(this.guests, null, 1), { mode: 0o600 }); }
   offer() { this.code = { text: newCode(), until: Date.now() + 600000, tries: 5 }; return this.code.text; }
@@ -212,13 +228,13 @@ class Host {
   ask(guest, j) { return new Promise(done => { const end = yes => { if (!this.asking.delete(j.id)) return; clearTimeout(t); done(yes); this.told({ type: 'jobs' }); }; const t = setTimeout(end, 600000, false); t.unref?.(); this.asking.set(j.id, { id: j.id, name: guest.name, guest: guest.id, command: visible(j.command), folder: j.folder, end }); j.done.then(() => end(false)); this.told({ type: 'ask', id: j.id, name: guest.name, command: visible(j.command), folder: j.folder }); }); }
   answer(job, yes) { this.asking.get(job)?.end(!!yes); }
   async start(port = PORT) {
-    const sockets = this.sockets = new Set(); this.server = https.createServer({ key: this.me.key, cert: this.me.cert, requestCert: true, rejectUnauthorized: false, minVersion: 'TLSv1.3' }, (q, r) => this.handle(q, r).catch(e => { if (!r.headersSent) { r.writeHead(e.status || 500, { 'content-type': 'application/json' }); r.end(JSON.stringify({ error: e.message })); } else r.destroy(); }));
-    this.server.on('connection', s => { if (!/^(::ffff:)?(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.)/.test(s.remoteAddress || '')) s.destroy(); }); this.server.on('secureConnection', s => { sockets.add(s); s.on('close', () => sockets.delete(s)); }); this.server.on('tlsClientError', () => {}); this.server.requestTimeout = 0;
+    this.sweep(); const sockets = this.sockets = new Set(); this.server = https.createServer({ key: this.me.key, cert: this.me.cert, requestCert: true, rejectUnauthorized: false, minVersion: 'TLSv1.3' }, (q, r) => this.handle(q, r).catch(e => { if (!r.headersSent) { r.writeHead(e.status || 500, { 'content-type': 'application/json' }); r.end(JSON.stringify({ error: e.message })); } else r.destroy(); }));
+    this.server.on('connection', s => { if (!/^(::ffff:)?(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.)/.test(s.remoteAddress || '')) s.destroy(); }); this.server.on('secureConnection', s => { alive(s); sockets.add(s); s.on('close', () => sockets.delete(s)); }); this.server.on('tlsClientError', () => {}); this.server.requestTimeout = 0;
     await new Promise((ok, bad) => { this.server.once('error', bad); this.server.listen(port, '0.0.0.0', ok); }); this.port = this.server.address().port;
     // Answers "who is there?" on the home network. Only a name is told; without pairing it opens nothing.
     this.finder = dgram.createSocket({ type: 'udp4', reuseAddr: true }); this.finder.on('error', () => {}); this.finder.on('message', (m, from) => { if (String(m) === 'uniroof?') this.finder.send(JSON.stringify({ uniroof: VERSION, name: os.hostname().replace(/\.local$/, ''), port: this.port, id: this.me.id, open: !!this.open }), from.port, from.address, () => {}); }); this.finder.bind(FIND); return this.port;
   }
-  stop() { for (const g of this.guests) this.hooks.end?.(g.id); for (const v of [...this.views]) if (v.peek) v.pipe.close(); this.worker.stopAll(); this.server?.close(); for (const s of this.sockets || []) s.destroy(); try { this.finder?.close(); } catch { /* closed */ } this.server = null; }
+  stop() { for (const g of this.guests) this.hooks.end?.(g.id); for (const v of [...this.views]) if (v.peek) v.pipe.close(); this.worker.stopAll(); this.server?.close(); for (const s of this.sockets || []) s.destroy(); this.sweep(); try { this.finder?.close(); } catch { /* closed */ } this.server = null; }
   async body(q, max = 1e6) { const l = []; let n = 0; for await (const b of q) { n += b.length; if (n > max) throw fail(413, 'Too much was sent.'); l.push(b); } try { return JSON.parse(Buffer.concat(l).toString() || '{}'); } catch { throw fail(400, 'That was not understood.'); } }
   async handle(q, r) {
     const cert = q.socket.getPeerCertificate(); if (!cert?.raw) throw fail(403, 'Not paired.'); const id = hash(cert.raw); const u = new URL(q.url, 'https://x'); const say = v => { r.writeHead(200, { 'content-type': 'application/json' }); r.end(JSON.stringify(v ?? {})); };
@@ -228,30 +244,49 @@ class Host {
         this.guests = [...this.guests.filter(g => g.id !== id), { id, name: String(b.name || 'A computer').replace(/[^\p{L}\p{N} ._-]/gu, '').slice(0, 40), since: Date.now(), may: level(this.first) }]; this.save(); say({ proof, name: (await this.worker.info()).name }); this.told({ type: 'paired', id, name: this.guests.at(-1).name }); } finally { this.pairing = false; if (!this.open) this.told({ type: 'code' }); } return;
     }
     let guest, may; const now = () => { guest = this.guests.find(g => g.id === id); if (!guest) throw fail(403, 'Not paired with that computer any more.'); q.socket.guest = id; if (this.paused.has(id)) throw fail(403, 'Someone at that computer stopped the connection. They can allow it again there, under Usage, Computers.'); may = level(guest.may); }; now(); // asked again after every wait: the level may have changed meanwhile
-    q.socket.copying = ['/file', '/attach', '/media'].includes(u.pathname); const can = (what, need) => { if (!reach(may, what, need)) throw fail(403, `${REFUSED[what]} ${need === 'read' || need === 'see' ? 'seen' : need === 'write' ? 'changed' : 'used'} from here. That is decided on that computer.`); }; const w = this.worker; const mine = j => { if (w.jobs.get(j)?.by !== id) throw fail(404, 'There is no such command.'); return j; };
+    q.socket.copying = ['/file', '/attach', '/media'].includes(u.pathname); const can = (what, need) => { if (!reach(may, what, need)) throw fail(403, `${REFUSED[what]} ${need === 'read' || need === 'see' ? 'seen' : need === 'write' ? 'changed' : 'used'} from here. That is decided on that computer.`); }; const w = this.worker;
     if (q.method === 'POST') {
       const b = ['/file', '/attach'].includes(u.pathname) || u.pathname.startsWith('/live/') ? null : await this.body(q); now();
       switch (u.pathname) {
-        case '/info': return say({ ...(await w.info()), may, can: { chats: !!this.hooks.chats, screen: true, control: !!this.hooks.control }, running: w.running().map(j => ({ ...j, by: this.guests.find(g => g.id === j.by)?.name })) });
-        case '/run': { can('run', 'ask'); const j = w.run(b, id, may.run === 'on' ? null : j => this.ask(guest, j)); if (!j.waiting) this.told({ type: 'run', name: guest.name, command: b.command }); return say(j); }
-        case '/job': return say(await w.wait(mine(b.id), b.wait));
-        case '/stop': return say(w.stop(mine(b.id)));
+        case '/info': return say({ ...(await w.info()), may, can: { chats: !!this.hooks.chats, screen: true, control: !!this.hooks.control, keys: true }, running: w.running().map(j => ({ ...j, by: this.guests.find(g => g.id === j.by)?.name })) });
+        case '/run': { can('run', 'ask'); const j = w.run(b, id, may.run === 'on' ? null : j => this.ask(guest, j)); if (!j.waiting && !j.again) this.told({ type: 'run', name: guest.name, command: b.command }); return say(j); }
+        case '/job': { const j = await w.wait(w.which(b, id), b.wait, new Promise(done => r.once('close', done))); now(); return say(j); }
+        case '/stop': { const name = w.keyed(id, b.key); if (name && b.id === undefined && !w.keys.has(name)) { w.took(name, 'stopped'); return say({}); } return say(w.stop(w.which(b, id))); } // a start that is still on its way is not taken any more
+        case '/part': { can('files', 'write'); const p = this.parts.get(`${id} ${b.id}`); await p?.cut(); now(); can('files', 'write'); return say({ have: p?.have || 0, sha256: p?.sha256 }); }
         case '/list': can('files', 'read'); return say(w.list(b.path, b.skip ? require('./team.cjs').SKIP : null));
         case '/live/chats': case '/live/screen': case '/live/team': return this.join(q, r, guest, may, can, u.pathname.slice(6));
         case '/attach': { can('chats', 'use'); if (!this.hooks.attach) throw fail(404, 'There are no chats on that computer.'); const to = this.hooks.attach(u.searchParams.get('name')); await this.keep(q, to, 200e6); now(); can('chats', 'use'); return say({ path: to }); }
         case '/bye': say({}); return this.remove(id);
         case '/file': {
-          can('files', 'write'); const to = w.inside(u.searchParams.get('path')); const part = to + '.uniroof-part'; fs.mkdirSync(path.dirname(to), { recursive: true }); const h = crypto.createHash('sha256'); const out = fs.createWriteStream(part);
+          can('files', 'write'); const to = w.inside(u.searchParams.get('path')); if (u.searchParams.has('id')) return say({ sha256: await this.take(q, id, to, u.searchParams, () => { now(); can('files', 'write'); w.inside(u.searchParams.get('path')); }) }); const part = to + '.uniroof-part'; fs.mkdirSync(path.dirname(to), { recursive: true }); const h = crypto.createHash('sha256'); const out = fs.createWriteStream(part);
           try { await new Promise((ok, bad) => { q.on('data', d => h.update(d)); q.on('error', bad); q.on('aborted', () => bad(fail(400, 'The copy was cut off.'))); out.on('error', bad); out.on('finish', ok); q.pipe(out); }); now(); can('files', 'write'); const was = u.searchParams.get('was'); if (was) { const s = fs.existsSync(to) && fs.statSync(to); if ((s ? `${s.size},${Math.round(s.mtimeMs)}` : 'none') !== was) throw fail(409, 'That file was changed there in the meantime.'); } if (!WIN && program(part)) fs.chmodSync(part, 0o755); fs.renameSync(part, to); } catch (e) { out.destroy(); fs.rmSync(part, { force: true }); throw e; }
           const t = Number(u.searchParams.get('time')); if (t) fs.utimesSync(to, new Date(t), new Date(t)); return say({ sha256: h.digest('hex') });
         }
       }
     }
     if (q.method === 'GET' && u.pathname === '/screen') { can('screen', 'see'); const b = await w.screen(); now(); can('screen', 'see'); this.peek(guest); this.told({ type: 'screen', name: guest.name }); r.writeHead(200, { 'content-type': 'image/png' }); return r.end(b); }
-    if (q.method === 'GET' && u.pathname === '/file') { can('files', 'read'); const f = w.inside(u.searchParams.get('path')); if (!fs.existsSync(f) || !fs.statSync(f).isFile()) throw fail(404, 'There is no such file.'); r.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': fs.statSync(f).size }); return fs.createReadStream(f).on('error', () => r.destroy()).pipe(r); }
+    if (q.method === 'GET' && u.pathname === '/file') { can('files', 'read'); const f = w.inside(u.searchParams.get('path')); if (!fs.existsSync(f) || !fs.statSync(f).isFile()) throw fail(404, 'There is no such file.');
+      const s = fs.statSync(f); const as = `${s.size},${Math.round(s.mtimeMs)}`; const from = u.searchParams.get('as') === as ? Math.min(Math.max(Math.floor(Number(u.searchParams.get('from'))) || 0, 0), s.size) : 0; // goes on where a copy stopped, if it is still the same file
+      r.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': s.size - from, 'x-from': from, 'x-as': as }); return from === s.size ? r.end() : fs.createReadStream(f, { start: from, end: s.size - 1 }).on('error', () => r.destroy()).pipe(r); }
     if (q.method === 'GET' && u.pathname === '/media') { can('chats', 'read'); const f = this.hooks.media?.(may, u.searchParams.get('path')); if (!f || !fs.existsSync(f)) throw fail(404, 'There is no such picture.'); r.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': fs.statSync(f).size }); return fs.createReadStream(f).on('error', () => r.destroy()).pipe(r); }
     throw fail(404, 'That is not something this version can do.');
   }
+  // A file that may come in pieces: when the line breaks, what arrived stays an hour for the rest. It gets its place only when it is whole.
+  async take(q, guest, to, o, may) {
+    const id = o.get('id'), size = Number(o.get('size')), from = Number(o.get('from')) || 0; if (!/^[0-9a-f]{32}$/.test(id) || !(size >= 0)) throw fail(400, 'That was not understood.');
+    const key = `${guest} ${id}`; let p = this.parts.get(key); if (p?.sha256) { q.resume(); return p.sha256; } if (p?.busy) await p.cut(); may();
+    if (!p) { p = { have: 0, hash: crypto.createHash('sha256'), file: path.join(this.worker.inside(PARTS), hash(key).slice(0, 32)), cut: async () => {} }; this.parts.set(key, p); } if (from !== p.have) throw fail(416, 'The copy has to go on from another place.');
+    const drop = () => { clearTimeout(p.t); this.parts.delete(key); this.clear(p.file); }; clearTimeout(p.t); p.t = setTimeout(drop, T.keep); p.t.unref?.();
+    let done; p.busy = new Promise(r => { done = r; }); p.cut = () => { q.destroy(); return p.busy; };
+    try {
+      fs.mkdirSync(path.dirname(p.file), { recursive: true }); const out = fs.createWriteStream(null, { fd: fs.openSync(p.file, from ? 'r+' : 'w'), start: from });
+      await new Promise((ok, bad) => { q.on('data', d => { p.hash.update(d); p.have += d.length; if (!out.write(d)) { q.pause(); out.once('drain', () => q.resume()); } }); for (const e of ['end', 'close', 'error']) q.on(e, () => out.end()); out.on('error', bad); out.on('close', ok); });
+      if (!q.complete) throw fail(400, 'The copy was cut off.'); if (p.have !== size) throw fail(400, 'The file changed while it was copied.'); may(); const was = o.get('was'); if (was) { const s = fs.existsSync(to) && fs.statSync(to); if ((s ? `${s.size},${Math.round(s.mtimeMs)}` : 'none') !== was) throw fail(409, 'That file was changed there in the meantime.'); }
+      if (!WIN && program(p.file)) fs.chmodSync(p.file, 0o755); fs.mkdirSync(path.dirname(to), { recursive: true }); try { fs.renameSync(p.file, to); } catch (e) { if (e.code !== 'EXDEV') throw e; fs.copyFileSync(p.file, to); } const t = Number(o.get('time')); if (t) fs.utimesSync(to, new Date(t), new Date(t)); this.clear(p.file); return p.sha256 = p.hash.digest('hex');
+    } catch (e) { if (q.complete || e.code) drop(); throw e; } finally { p.busy = null; done(); }
+  }
+  clear(file) { try { fs.rmSync(file, { force: true }); fs.rmdirSync(path.dirname(file)); } catch { /* others are still on their way */ } }
+  sweep() { for (const p of this.parts.values()) clearTimeout(p.t); this.parts.clear(); try { fs.rmSync(this.worker.inside(PARTS), { recursive: true, force: true }); } catch { /* the next start clears it */ } }
   async keep(q, to, max) { let n = 0; const s = new Transform({ transform(d, _, next) { n += d.length; next(n > max ? fail(413, 'That file is too large.') : null, d); } }); try { await require('node:stream/promises').pipeline(q, s, fs.createWriteStream(to)); } catch (e) { fs.rmSync(to, { force: true }); throw e; } }
   // Chats or the screen, for as long as the other side keeps its window open.
   join(q, r, guest, may, can, kind) {
@@ -265,17 +300,32 @@ class Host {
 
 // --- the side that uses it -----------------------------------------------------------------------------------------
 class Remote {
-  constructor(me, { address, port = PORT, id }) { Object.assign(this, { me, address, port, id }); this.agent = new https.Agent({ keepAlive: true, maxSockets: 8, maxCachedSessions: 0 }); }
+  // Three kinds of connections, so that none waits for another: short questions, waiting for a job (one each), and files.
+  constructor(me, { address, port = PORT, id }) { Object.assign(this, { me, address, port, id }); [this.agent, this.waits, this.bulk] = [8, Infinity, 4].map(maxSockets => new https.Agent({ keepAlive: true, keepAliveMsecs: T.alive, maxSockets, maxCachedSessions: 0 })); }
+  // Does something that may be repeated until an answer comes, through gaps in the line. Every real answer ends it, also a no. over: whether to give up,
+  // by the time spent waiting (not by the clock, because the computer may have slept); moved: how far a copy is.
+  async steady(fn, { over = w => w > T.soon, moved } = {}) {
+    let waited = 0, n = 0, was = moved?.();
+    for (;;) {
+      const at = Date.now();
+      try { const r = await fn(); if (n) { this.down = false; this.back?.(); } return r; }
+      catch (e) {
+        if (!broken(e) || this.closed) throw e; if (moved && moved() !== was) { was = moved(); waited = n = 0; } const pause = Math.min(T.most, T.first * 1.6 ** n++); waited += Math.min(Date.now() - at, 60000);
+        if (over(waited)) throw e; this.down = true; if (['away', 'other'].includes(e.code) && await this.lost?.()) continue; // it has another address now
+        waited += pause; await sleep(pause);
+      }
+    }
+  }
   // Nothing is sent before the other side's certificate has been checked against the paired one.
-  request(method, url, body, { stream, agent = this.agent, ms = 40000 } = {}) {
+  request(method, url, body, { stream, agent = this.agent, ms = T.answer, leave } = {}) { // leave: called right before the request goes out; false holds it back
     return new Promise((ok, bad) => {
       const data = body === undefined || stream ? null : JSON.stringify(body); const q = https.request({ host: this.address, port: this.port, method, path: url, agent, key: this.me.key, cert: this.me.cert, rejectUnauthorized: false, minVersion: 'TLSv1.3', headers: data ? { 'content-type': 'application/json', 'content-length': Buffer.byteLength(data) } : {} });
-      let sent = false; const slow = setTimeout(() => { if (!sent) q.destroy(Object.assign(new Error('x'), { code: 'ETIMEDOUT' })); }, 7000); q.on('close', () => clearTimeout(slow));
-      const go = s => { sent = true; const raw = s.getPeerCertificate()?.raw; const id = raw && hash(raw); if (this.id && id !== this.id || !id) { s.destroy(); bad(Object.assign(new Error('Another computer answered at that address, so nothing was sent.'), { code: 'other' })); return; } this.seen = id; if (stream) { q.flushHeaders(); stream.on('error', e => q.destroy(e)).pipe(q); } else q.end(data || undefined); };
-      q.on('socket', s => { if (s.encrypted && !s.connecting && s.getPeerCertificate()?.raw) go(s); else s.once('secureConnect', () => go(s)); });
+      let sent = false, slow; q.on('close', () => clearTimeout(slow));
+      const go = s => { sent = true; const raw = s.getPeerCertificate()?.raw; const id = raw && hash(raw); if (this.id && id !== this.id || !id) { s.destroy(); bad(Object.assign(new Error('Another computer answered at that address, so nothing was sent.'), { code: 'other' })); return; } this.seen = id; if (leave?.() === false) { q.destroy(); bad(Object.assign(new Error('Stopped.'), { code: 'held' })); return; } if (stream?.errored) return q.destroy(stream.errored); if (stream) { q.flushHeaders(); stream.on('error', e => q.destroy(e)).pipe(q); } else q.end(data || undefined); };
+      q.on('socket', s => { alive(s); slow = setTimeout(() => { if (!sent) q.destroy(Object.assign(new Error('x'), { code: 'ETIMEDOUT' })); }, T.reach); if (s.encrypted && !s.connecting && s.getPeerCertificate()?.raw) go(s); else s.once('secureConnect', () => go(s)); });
       q.setTimeout(ms, () => q.destroy(Object.assign(new Error('That computer does not answer.'), { code: 'slow' })));
       q.on('error', e => bad(/ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|ETIMEDOUT|ENOTFOUND|EHOSTDOWN/.test(e.code) ? Object.assign(new Error('That computer cannot be reached. Is it on, on the same network, and is Uniroof’s side running there?'), { code: 'away' }) : e));
-      q.on('response', r => { if (r.statusCode === 200 && !/json/.test(r.headers['content-type'])) return ok(r); const l = []; r.on('data', d => l.push(d)); r.on('error', bad); r.on('end', () => { let v; try { v = JSON.parse(Buffer.concat(l)); } catch { return bad(new Error('That computer gave an unreadable answer.')); } if (r.statusCode === 200) ok(v); else bad(Object.assign(new Error(v.error || 'It did not work.'), { status: r.statusCode })); }); });
+      q.on('response', r => { if (r.statusCode === 200 && !/json/.test(r.headers['content-type'])) return ok(r); const l = []; r.on('data', d => l.push(d)); r.on('error', bad); r.on('end', () => { let v; try { v = JSON.parse(Buffer.concat(l)); } catch { return bad(Object.assign(new Error('That computer gave an unreadable answer.'), { code: 'cut' })); } if (r.statusCode === 200) ok(v); else bad(Object.assign(new Error(v.error || 'It did not work.'), { status: r.statusCode })); }); });
     });
   }
   post(p, b = {}, o) { return this.request('POST', p, b, o); }
@@ -284,13 +334,34 @@ class Remote {
     const r = await this.post('/pair', { name, proof: await prove(code, 'guest', this.me.id, id) }); if (!same(r.proof, await prove(code, 'host', this.me.id, id))) throw new Error('That computer did not know the code itself, so it was not paired.'); return { id, name: r.name, address: this.address, port: this.port };
   }
   async screen() { const l = []; for await (const b of await this.request('GET', '/screen')) l.push(b); return Buffer.concat(l); }
-  async send(from, to, was) { // was: how the file there has to look still, as size,time or none
-    const s = fs.statSync(from); const h = crypto.createHash('sha256'); const f = new Transform({ transform(d, _, next) { h.update(d); next(null, d); } }); fs.createReadStream(from).on('error', e => f.destroy(e)).pipe(f); const r = await this.request('POST', `/file?path=${encodeURIComponent(to)}&time=${Math.round(s.mtimeMs)}${was ? '&was=' + was : ''}`, undefined, { stream: f, ms: 120000 }); if (r.sha256 !== h.digest('hex')) throw new Error(`${to} did not arrive whole.`);
+  // Copies go on where they stopped. An older version on the other side cannot do that: there the file starts again from the beginning.
+  async send(from, to, was, on = () => true) { // was: how the file there has to look still, as size,time or none; on: whether it is still wanted
+    let id, as, have = 0, tried = false;
+    await this.steady(async () => {
+      const s = fs.statSync(from); const time = Math.round(s.mtimeMs); if (as !== `${s.size},${time}`) { as = `${s.size},${time}`; id = crypto.randomBytes(16).toString('hex'); have = 0; }
+      if (tried) {
+        const p = await this.post('/part', { id }).catch(e => { if (e.status !== 404) throw e; }); have = p?.have || 0;
+        if (!p) { const [f] = await this.post('/list', { path: to }); if (f?.path === '' && f.size === s.size && Math.abs(f.time - time) <= 2000 && `${f.size},${f.time}` !== was) return; } // it had arrived, only the answer was lost
+      }
+      const h = crypto.createHash('sha256'); let n = have; if (have) for await (const d of fs.createReadStream(from, { end: have - 1 })) h.update(d); // what is there already is only read here, for the check at the end
+      const file = fs.createReadStream(from, { start: have }); const f = new Transform({ transform(d, _, next) { h.update(d); n += d.length; next(null, d); } }); f.on('error', () => {}); file.on('error', e => f.destroy(e)).pipe(f);
+      try { const r = await this.request('POST', `/file?path=${encodeURIComponent(to)}&time=${time}&id=${id}&size=${s.size}&from=${have}${was ? '&was=' + was : ''}`, undefined, { stream: f, ms: T.still, agent: this.bulk, leave: () => { tried = true; } }); if (n === s.size && r.sha256 !== h.digest('hex')) throw new Error(`${to} did not arrive whole.`); }
+      catch (e) { if (e.status === 416) e = Object.assign(new Error(e.message), { code: 'cut' }); throw e; } finally { file.destroy(); f.destroy(); }
+    }, { over: w => !on() || w > (tried ? T.copy : T.meet), moved: () => have });
   }
-  async fetch(from, to, time, still) { const r = await this.request('GET', '/file?path=' + encodeURIComponent(from), undefined, { ms: 120000 }); fs.mkdirSync(path.dirname(to), { recursive: true }); const part = to + '.uniroof-part'; const size = Number(r.headers['content-length']); await require('node:stream/promises').pipeline(r, fs.createWriteStream(part)); if (fs.statSync(part).size !== size) throw new Error(`${from} did not arrive whole.`); if (still && !still()) { fs.rmSync(part, { force: true }); throw Object.assign(new Error('It was changed here in the meantime.'), { code: 'moved' }); } fs.renameSync(part, to); if (time) fs.utimesSync(to, new Date(time), new Date(time)); }
+  async fetch(from, to, time, still, on = () => true) {
+    fs.mkdirSync(path.dirname(to), { recursive: true }); const part = to + '.uniroof-part'; let as = '', have = 0, met = false;
+    try {
+      await this.steady(async () => {
+        const r = await this.request('GET', `/file?path=${encodeURIComponent(from)}${as ? `&from=${have}&as=${as}` : ''}`, undefined, { ms: T.still, agent: this.bulk }); met = true; const at = Number(r.headers['x-from']) || 0; as = r.headers['x-as'] || ''; const size = at + Number(r.headers['content-length']);
+        const out = fs.createWriteStream(part, { flags: at ? 'r+' : 'w', start: at }); const closed = new Promise(y => out.once('close', y)); try { await require('node:stream/promises').pipeline(r, out); } finally { await closed; have = as && fs.existsSync(part) ? fs.statSync(part).size : 0; } if (fs.statSync(part).size !== size) throw new Error(`${from} did not arrive whole.`);
+      }, { over: w => !on() || w > (met ? T.copy : T.meet), moved: () => have });
+      if (still && !still()) throw Object.assign(new Error('It was changed here in the meantime.'), { code: 'moved' }); fs.renameSync(part, to); if (time) fs.utimesSync(to, new Date(time), new Date(time));
+    } catch (e) { fs.rmSync(part, { force: true }); throw e; }
+  }
   // An open connection both ways: chats (their messages and events) or the screen (pictures, mouse and keys).
   async live(kind) { const up = new PassThrough(); const r = await this.request('POST', '/live/' + kind, undefined, { stream: up, agent: false, ms: 30000 }); return new Pipe(r, up, 256e6); }
-  close() { this.agent.destroy(); }
+  close() { this.closed = true; for (const a of [this.agent, this.waits, this.bulk]) a.destroy(); }
 }
 // Addresses on the home network; tunnels of VPN programs are left out.
 const addresses = () => Object.entries(os.networkInterfaces()).flatMap(([n, l]) => l.filter(a => a.family === 'IPv4' && !a.internal && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(a.address) && a.netmask !== '255.255.255.255' && !/nord|vpn|tun|tap|wsl|vethernet|docker|virtualbox|vmware/i.test(n)));
@@ -301,7 +372,7 @@ function find(ms = 1500) { // computers that answer on the home network
     setTimeout(() => { s.close(); done([...got.values()]); }, ms);
   });
 }
-module.exports = { LEVELS, RANGE, MACKEYS, HANDS, MacHands, level, reach, Pipe, macFree, macGpu, Host, Remote, Worker, identity, find, addresses, PORT };
+module.exports = { LEVELS, RANGE, MACKEYS, HANDS, MacHands, level, reach, Pipe, macFree, macGpu, Host, Remote, Worker, identity, find, addresses, PORT, T, broken, fail };
 
 // --- alone, on a computer without Uniroof --------------------------------------------------------------------------
 if (require.main === module) (async () => {
