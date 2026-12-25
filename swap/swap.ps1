@@ -35,7 +35,8 @@ $log = Join-Path $Work 'swap.log'; $stamp = Split-Path $Work -Leaf; if ($stamp -
 function Write-Step([string]$s) { $l = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + '  ' + $s + "`r`n"; for ($i = 0; $i -lt 20; $i++) { try { [IO.File]::AppendAllText($log, $l, $utf8); return } catch { Start-Sleep -Milliseconds 100 } } } # somebody may be reading it
 function Stop-Here([string]$result, [int]$code) { Write-Step "RESULT: $result"; if ($script:lock) { $script:lock.Dispose() }; exit $code }
 
-Add-Type -Namespace Uniroof -Name Win -MemberDefinition @'
+Write-Step "Swap of $Folder for $New"
+try { Add-Type -Namespace Uniroof -Name Win -MemberDefinition @'
 [StructLayout(LayoutKind.Sequential)] public struct Box { public int L, T, R, B; }
 public delegate bool Each(IntPtr w, IntPtr x);
 [DllImport("user32.dll")] static extern bool EnumWindows(Each e, IntPtr x);
@@ -46,7 +47,7 @@ public delegate bool Each(IntPtr w, IntPtr x);
 [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr w, System.Text.StringBuilder s, int n);
 [DllImport("user32.dll")] static extern bool PostMessage(IntPtr w, uint m, IntPtr a, IntPtr b);
 // The main window: titled Uniroof and no small notice, which has that title too.
-public static IntPtr Main(uint pid) {
+public static IntPtr Window(uint pid) {
   IntPtr found = IntPtr.Zero;
   EnumWindows(delegate(IntPtr w, IntPtr x) {
     uint p; GetWindowThreadProcessId(w, out p); if (p != pid || !IsWindowVisible(w)) return true;
@@ -55,7 +56,7 @@ public static IntPtr Main(uint pid) {
   }, IntPtr.Zero); return found;
 }
 public static void Close(IntPtr w) { PostMessage(w, 0x10, IntPtr.Zero, IntPtr.Zero); }
-'@
+'@ } catch { Stop-Here "nothing changed: $($_.Exception.Message)" 2 }
 
 $exe = Join-Path $Folder 'Uniroof.exe'
 function Get-All { @(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($Folder + '\', [StringComparison]::OrdinalIgnoreCase) }) }
@@ -80,7 +81,7 @@ function Wait-Up([string]$version) {
   $until = (Get-Date).AddSeconds($UpSeconds); $since = $null; $was = 0; $miss = 'it does not run'
   while ((Get-Date) -lt $until) {
     $m = Get-Main; $miss = ''
-    if (-not $m) { $miss = 'it does not run' } elseif ([Uniroof.Win]::Main($m.ProcessId) -eq [IntPtr]::Zero) { $miss = 'it has no window' }
+    if (-not $m) { $miss = 'it does not run' } elseif ([Uniroof.Win]::Window($m.ProcessId) -eq [IntPtr]::Zero) { $miss = 'it has no window' }
     elseif ($listened -and -not (Test-Listens $m.ProcessId)) { $miss = "port $Port is not open" } elseif ($version -and (Get-Version $Folder) -ne $version) { $miss = 'it is another version' }
     if ($miss) { $since = $null } elseif ($null -eq $since -or $was -ne $m.ProcessId) { $since = Get-Date; $was = $m.ProcessId }
     elseif (((Get-Date) - $since).TotalSeconds -ge 10) { if (-not $listened -or -not $version) { return '' }; $a = Get-Answer $Folder @('port', "$Port"); if ($a -eq 'up') { return '' }; $miss = "port $Port gives $a"; $since = $null }
@@ -91,7 +92,7 @@ function Wait-Up([string]$version) {
 function Restore-Old([string]$why) {
   Write-Step "Going back to the old version: $why"
   if ($script:swapped) { # the new one is ended first; it was started a moment ago by this script
-    $m = Get-Main; if ($m) { $w = [Uniroof.Win]::Main($m.ProcessId); if ($w -ne [IntPtr]::Zero) { [Uniroof.Win]::Close($w) }; $t = (Get-Date).AddSeconds(15); while ((Get-Main) -and (Get-Date) -lt $t) { Start-Sleep -Milliseconds 500 } }
+    $m = Get-Main; if ($m) { $w = [Uniroof.Win]::Window($m.ProcessId); if ($w -ne [IntPtr]::Zero) { [Uniroof.Win]::Close($w) }; $t = (Get-Date).AddSeconds(15); while ((Get-Main) -and (Get-Date) -lt $t) { Start-Sleep -Milliseconds 500 } }
     foreach ($p in Get-All) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }; Start-Sleep -Seconds 1
     Move-Folder $Folder "$Folder-failed-$stamp"; Write-Step "The new version was put aside: $Folder-failed-$stamp"
   }
@@ -102,7 +103,6 @@ function Restore-Old([string]$why) {
 
 $closed = $false; $swapped = $false; $listened = $false; $lock = $null
 try {
-  Write-Step "Swap of $Folder for $New"
   # --- 1: checks
   $me = Get-Process -Id $PID; $dataFolder = $Data; if (-not $Data) { $dataFolder = Join-Path $env:USERPROFILE '.uniroof'; if (-not (Test-Path -LiteralPath $dataFolder) -and (Test-Path -LiteralPath (Join-Path $env:USERPROFILE '.switchboard'))) { $dataFolder = Join-Path $env:USERPROFILE '.switchboard' } }
   New-Item -ItemType Directory -Force (Join-Path $env:LOCALAPPDATA 'Uniroof-swap') | Out-Null; $sha = [Security.Cryptography.SHA256]::Create(); $name = ([BitConverter]::ToString($sha.ComputeHash($utf8.GetBytes($Folder.ToLower()))) -replace '-').Substring(0, 16)
@@ -115,7 +115,9 @@ try {
   $hash = { param($f) $s = [IO.File]::OpenRead($f); try { ([BitConverter]::ToString($sha.ComputeHash($s)) -replace '-').ToLower() } finally { $s.Dispose() } }
   if ((& $hash $sums) -ne $List.ToLower()) { Stop-Here 'nothing changed: the list in the new folder is not the one that was named' 2 }
   $want = @{}; foreach ($l in [IO.File]::ReadAllLines($sums, $utf8)) { if ($l) { $want[$l.Substring(65).Replace('/', '\')] = $l.Substring(0, 64) } }
-  $wrong = New-Object Collections.ArrayList; $have = 0; foreach ($f in [IO.Directory]::GetFiles($New, '*', 'AllDirectories')) { $r = $f.Substring($New.Length + 1); if ($r -eq 'files.sha256') { continue }; if (-not $want.ContainsKey($r)) { [void]$wrong.Add("not on the list: $r") } else { $have++; if ((& $hash $f) -ne $want[$r]) { [void]$wrong.Add("damaged: $r") } } }
+  # The first reading of a fresh copy can take minutes, because the virus scanner looks at every file
+  Write-Step "Checking $($want.Count) files in the new folder. Uniroof goes on meanwhile"; $told = Get-Date
+  $wrong = New-Object Collections.ArrayList; $have = 0; foreach ($f in [IO.Directory]::GetFiles($New, '*', 'AllDirectories')) { if (((Get-Date) - $told).TotalSeconds -ge 30) { Write-Step "$have checked"; $told = Get-Date }; $r = $f.Substring($New.Length + 1); if ($r -eq 'files.sha256') { continue }; if (-not $want.ContainsKey($r)) { [void]$wrong.Add("not on the list: $r") } else { $have++; if ((& $hash $f) -ne $want[$r]) { [void]$wrong.Add("damaged: $r") } } }
   if ($have -lt $want.Count) { [void]$wrong.Add("missing: $($want.Count - $have) files") }; if ($wrong.Count) { Write-Step ('In the new folder: ' + (($wrong | Select-Object -First 5) -join '; ')); Stop-Here "nothing changed: the new folder is not whole ($($wrong.Count) faults)" 2 }
   $version = Get-Version $New; Write-Step "The new folder is whole: $have files, version $version. In use now: $(Get-Version $Folder)"
   if ((Get-Version $Folder) -eq $version) { Stop-Here 'nothing changed: that version is in place already' 2 }
@@ -133,7 +135,7 @@ try {
     Start-Sleep -Seconds $Delay; $until = (Get-Date).AddMinutes($WaitMinutes); $told = $null
     while ($m = Get-Main) {
       if ((Get-Date) -ge $until) { Stop-Here "nothing changed: Uniroof did not close within $WaitMinutes minutes. A chat still works there, or waits for an answer; its window now shows the question about that" 2 }
-      $w = [Uniroof.Win]::Main($m.ProcessId); if ($w -ne [IntPtr]::Zero) { [Uniroof.Win]::Close($w) }
+      $w = [Uniroof.Win]::Window($m.ProcessId); if ($w -ne [IntPtr]::Zero) { [Uniroof.Win]::Close($w) }
       if ($null -eq $told -or ((Get-Date) - $told).TotalMinutes -ge 5) { Write-Step $(if ($told) { 'Still open: a chat works there. Asked again, every 20 seconds.' } else { 'Uniroof was asked to close.' }); $told = Get-Date }
       $t = (Get-Date).AddSeconds(20); while ((Get-Main) -and (Get-Date) -lt $t) { Start-Sleep -Milliseconds 500 }
     }
