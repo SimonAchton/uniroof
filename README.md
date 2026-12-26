@@ -9,7 +9,7 @@ A desktop app for Windows, macOS and Linux that puts Claude, GPT and other codin
 - Ask a project's chat to import the other active chats of that project. A coordinator chat you already have can become the project manager.
 - Chats can run the app for you: ask one to set up a project, sort or create chats, or change models, access, accounts and settings. It asks you before it deletes something or gives a chat more access. Signing in stays with you.
 - Chats can link to each other, and a project manager shows which of its chats wait for you.
-- Pictures show in the conversation: yours, the ones an AI makes or looks at, and screenshots from its tools.
+- Pictures show in the conversation: yours, the ones an AI makes or looks at, and screenshots from its tools. Films (mp4, webm) an AI made play right in its message, and links to files and folders open on this computer.
 - A warning before you change the model in the middle of a chat, because the new one has to read the conversation again.
 - Select text in a chat or file to quote it, comment on it, or ask about it in a new chat or a branch.
 - Pin chats and projects, sort chats into groups, and drag them where they belong.
