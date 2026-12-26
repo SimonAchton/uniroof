@@ -87,6 +87,10 @@ Good to know before you pair:
 - The computer being used shows who is using it, with a Stop button (in a terminal, press Ctrl+C). Stop ends everything other computers started here, commands, chat turns and terminals, and keeps all of them out until you press Allow again. Remove a computer at any time from either side.
 - The connection is encrypted, and each computer recognises the other by its own key.
 
+## After a crash
+
+If the computer or Uniroof stops unexpectedly, the work goes on by itself once Uniroof runs again: the project manager is told which chats were cut off, and a chat without one is told itself. A file `project-brief/RESTART.md` in the project folder, if there is one, says how. After three times within an hour nobody is told and the window asks you. Closing Uniroof yourself wakes nobody. The switch is in Usage, After a crash. For this after a restart, Uniroof has to be started with Windows and the computer has to sign in by itself.
+
 ## Run it from the code
 
 Needs Node.js. Claude comes with the npm packages. For the GPT side, install OpenAI's own program once and sign in:

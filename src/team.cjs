@@ -84,8 +84,10 @@ class Team {
   async joinAll(k, again) { for (const p of this.hub.projects) for (const x of p.team?.places || []) if (x.id === k.id && (again || !k.with.has(p.id))) await this.join(k, p, x).catch(e => { k.bad.set(p.id, e.message); this.tell(); }); }
   async join(k, p, x) {
     const r = await this.call(k, 'joinProject', { id: x.project, name: p.name, folder: x.folder, own: !!x.own, key: p.id }); k.bad.delete(p.id); k.with.set(p.id, { project: r.id, chats: new Map(r.chats.map(c => [c.id, c])) });
-    const now = this.places(p.id).find(y => y.id === x.id); if (now && (now.project !== r.id || !now.own && r.place && now.folder !== r.place)) { now.project = r.id; if (!now.own && r.place) x.folder = now.folder = r.place; this.save(); } this.tell();
+    const now = this.places(p.id).find(y => y.id === x.id); if (now && (now.project !== r.id || !now.own && r.place && now.folder !== r.place)) { now.project = r.id; if (!now.own && r.place) x.folder = now.folder = r.place; this.save(); } this.tell(); this.crashed(k, p, r.id).catch(e => { if (e.code !== 'lost' && !/not possible from another computer/.test(e.message)) console.error(e.message); }); // an older one does not know this
   }
+  // Chats of the project that were cut off there by a crash are named to the manager here.
+  async crashed(k, p, project) { const w = this.hub.crash; if (!w?.on) return; const r = await this.call(k, 'stopped', { project }); const done = r && await w.heard(this.name(k.id), short(k.id), p.id, r); if (done) await this.call(k, 'stopped', { project, key: r.key, done }); }
   async ready(p, x) { const k = this.conn(x.id); await this.reach(k); await k.opening; if (!k.with.has(p.id)) await this.join(k, p, x); return k; }
 
   // --- for the chats ---------------------------------------------------------------------------------------------

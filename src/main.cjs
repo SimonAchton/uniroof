@@ -1,12 +1,12 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, dialog, protocol, shell, Notification, nativeTheme, nativeImage, Menu } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, protocol, shell, Notification, nativeTheme, nativeImage, Menu, net } = require('electron'); const dns = require('node:dns').promises;
 const path = require('node:path'); const fs = require('node:fs'); const os = require('node:os');
 // The app was called Switchboard until 21 Dec 2026 (briefly Trilume): its folders keep being used until ones with the new name exist, so no chat loses its path.
 const prefer = (now, was) => fs.existsSync(now) || !fs.existsSync(was) ? now : was;
 const DATA = process.env.UNIROOF_DATA || prefer(path.join(os.homedir(), '.uniroof'), path.join(os.homedir(), '.switchboard'));
 app.setPath('userData', path.join(DATA, 'window')); app.setAppUserModelId('Uniroof');
 const { search, Index } = require('./search.cjs'); const brief = require('./brief.cjs'); const { Guard, guide: blocked } = require('./blocks.cjs'); const copies = require('./copies.cjs'); const { instructions } = require('./peer-tools.cjs'); const { Handover } = require('./handover.cjs'); const { Store } = require('./store.cjs'); const { Hub, NAMES, uid } = require('./hub.cjs'); const { Claude } = require('./claude.cjs'); const { Codex } = require('./codex.cjs'); const { PeerHttp } = require('./mcp-http.cjs'); const { Acp } = require('./acp.cjs'); const agentKit = require('./agents.cjs'); const { Accounts } = require('./accounts.cjs'); const { Router } = require('./router.cjs'); const { Terminals } = require('./panes/terminal.cjs'); const { Browser } = require('./panes/browser.cjs'); const files = require('./panes/files.cjs');
-const { shape, state, act } = require('./shape.cjs'); const { Program } = require('./claude-program.cjs'); const { Computers } = require('./computers.cjs'); const { tell } = require('./approvals.cjs'); const { Far } = require('./far.cjs'); const { Team } = require('./team.cjs'); const { share, Sign } = require('./share.cjs'); const remoteChats = require('./remote-chats.cjs'); const { wake } = require('./wake.cjs'); const { opens, show: showFilm } = require('./open.cjs');
+const { shape, state, act } = require('./shape.cjs'); const { Program } = require('./claude-program.cjs'); const { Computers } = require('./computers.cjs'); const { tell } = require('./approvals.cjs'); const { Far } = require('./far.cjs'); const { Team } = require('./team.cjs'); const { share, Sign } = require('./share.cjs'); const remoteChats = require('./remote-chats.cjs'); const { wake, Watch } = require('./wake.cjs'); const { opens, show: showFilm } = require('./open.cjs');
 const { WIN, MAC, fold, fullPath, endAll } = require('./platform.cjs');
 
 const callers = new Map(); // which calls each window may make
@@ -35,7 +35,7 @@ async function start() {
   Accounts.tidy(own, hub.providers); hub.router = new Router(hub); for (const a of agentKit.catalogue(hub.store.data.settings)) addAgent(a);
   instructions.extra = c => { const p = c.projectId && hub.projects.find(x => x.id === c.projectId); return p?.brief && brief.state(p.cwd) ? brief.guide(p.name, path.join(p.cwd, brief.DIR), c.role === 'manager', brief.has(p.cwd, 'HUB.md'), brief.page(path.join(DATA, 'hubs'), c, p)) : ''; };
   const guide = instructions.extra; instructions.extra = c => { const l = hub.dirs(c); return guide(c) + (hub.team?.guide(c) || '') + blocked(hub.keeper.list(c)) + (l.length ? `\n\nBesides the chat's own folder, the user gave this chat access to these folders:\n${l.map(d => '- ' + d).join('\n')}` : ''); };
-  protocol.handle('uniroof-film', q => showFilm(hub, q)); hub.terminals = new Terminals(hub); hub.browser = new Browser(hub, () => win); hub.computers = new Computers(hub, DATA, small); hub.handover = new Handover(hub, mode); hub.team = new Team(hub, DATA); hub.app = { agents: agentList, folder, set: (k, v) => { API.setting(k, v); hub.emit('event', { type: 'settings', key: k, value: v }); }, setAgent: API.setAgent, addBrief: API.addBrief, hostSet: API.hostSet, hostLevel: API.hostLevel, computerRemove: API.computerRemove }; hub.on('used', used); far = new Far({ computers: hub.computers, handle: allowed, dress, looks, icon: ICON, local: { act, state, saveImage: (...a) => API.saveImage(...a), setting: (...a) => API.setting(...a) }, theme: () => hub.store.data.settings });
+  protocol.handle('uniroof-film', q => showFilm(hub, q)); hub.terminals = new Terminals(hub); hub.browser = new Browser(hub, () => win); hub.computers = new Computers(hub, DATA, small); hub.handover = new Handover(hub, mode); hub.team = new Team(hub, DATA); hub.crash = new Watch(DATA, hub, online); hub.app = { agents: agentList, folder, set: (k, v) => { API.setting(k, v); hub.emit('event', { type: 'settings', key: k, value: v }); }, setAgent: API.setAgent, addBrief: API.addBrief, hostSet: API.hostSet, hostLevel: API.hostLevel, computerRemove: API.computerRemove }; hub.on('used', used); far = new Far({ computers: hub.computers, handle: allowed, dress, looks, icon: ICON, local: { act, state, saveImage: (...a) => API.saveImage(...a), setting: (...a) => API.setting(...a) }, theme: () => hub.store.data.settings });
   hub.computers.hooks = { ...remoteChats.chats(hub, API, DATA), screen: share, control: true }; sign = new Sign(w => allowed(w, name => { if (name !== 'hostStop') throw new Error('Not allowed.'); return API.hostStop(); })); hub.on('event', e => { if (e.type === 'computers') sign.set(e.state.host.views.filter(v => v.kind !== 'chats' && v.kind !== 'team' && !(v.peek && e.state.host.running.some(j => j.by === v.name))).map(v => ({ name: v.name, control: v.kind === 'control' }))); }); Promise.resolve(hub.computers.s.host && hub.computers.setHost(true)).catch(e => console.error(e)).then(() => hub.computers.resume()); hub.on('closed', id => { hub.terminals.closeOwner(id); hub.browser.close(id); });
   nativeTheme.themeSource = hub.store.data.settings.theme || 'system';
   hub.on('event', e => { if (win && !win.isDestroyed()) win.webContents.send('event', e); }); hub.team.start();
@@ -55,8 +55,10 @@ async function start() {
     if (!win.isMaximized() && !win.isMinimized()) hub.store.data.settings.bounds = win.getBounds();
   });
   await win.loadFile(path.join(__dirname, '..', 'ui', 'index.html')); setTimeout(() => { if (win && !win.isDestroyed() && !win.isVisible() && !win.isMinimized()) win.show(); }, 5000); // also when nothing was painted yet, as behind a locked screen
-  wake(DATA, hub, hub.computers);
+  win.on('session-end', () => { hub.crash.ending = true; }); wake(DATA, hub, hub.computers); hub.crash.start().catch(e => console.error(e));
 }
+// Right after a start the network may not be there yet. The names are those of the services the chats use anyway; one is enough.
+const online = async () => net.isOnline() && Promise.any(['api.anthropic.com', 'chatgpt.com'].map(h => dns.lookup(h))).then(() => true, () => false);
 // Every window stays on its own page, opens links in the user's browser, and may only make the calls given to it.
 function dress(w, round) { const { webContents: x } = w; if (round) { shape(w, s => x.send('event', { type: 'window', ...s })); if (!WIN) { const paint = () => w.setBackgroundColor(paper()); nativeTheme.on('updated', paint); w.on('closed', () => nativeTheme.off('updated', paint)); } } x.setWindowOpenHandler(({ url }) => { external(url); return { action: 'deny' }; }); x.on('will-navigate', (e, url) => { if (url !== x.getURL()) { e.preventDefault(); external(url); } }); }
 function allowed(w, run) { const { id } = w.webContents; callers.set(id, run); w.webContents.on('input-event', (_, i) => { const what = /^mouse(Down|Up)$/.test(i.type) ? 'mouse' : /key(Down|Up)$/i.test(i.type) ? 'keyboard' : /^(touch|gestureTap)/.test(i.type) ? 'touch' : null; if (what) touched.set(id, { what, at: Date.now() }); }); w.on('closed', () => { callers.delete(id); touched.delete(id); }); }
@@ -64,7 +66,7 @@ app.on('window-all-closed', () => app.quit());
 // Everything is saved and every program we started is ended, then the process stops at once: waiting for the system to tidy up shells can hang and would block the next start.
 let leaving = false;
 app.on('will-quit', async e => {
-  if (!hub || leaving) return; leaving = hub.closing = true; e.preventDefault(); hub.store.flush(); const pids = [...hub.providers.gpt.pids(), ...hub.terminals.pids(), ...Object.values(hub.providers).filter(x => x instanceof Acp).flatMap(x => x.pids())].filter(Boolean);
+  if (!hub || leaving) return; leaving = hub.closing = true; e.preventDefault(); hub.crash?.close(); hub.store.flush(); const pids = [...hub.providers.gpt.pids(), ...hub.terminals.pids(), ...Object.values(hub.providers).filter(x => x instanceof Acp).flatMap(x => x.pids())].filter(Boolean);
   const kill = endAll(pids);
   hub.providers.claude.closeAll(); peer.stop(); hub.team.quit(); const others = hub.computers.quit(); await Promise.race([Promise.all([kill, others, ...hub.browser.sessions().map(s => { s.flushStorageData(); return s.cookies.flushStore(); })]).catch(() => {}), new Promise(r => setTimeout(r, 3000))]);
   hub.store.flush(); process.kill(process.pid, 'SIGKILL');
@@ -123,7 +125,7 @@ const API = {
     if (hub.chats.some(c => c.provider === id && hub.state(c.id).busy)) throw new Error('A chat is still working with this agent. Stop it first.');
     hub.providers[id]?.closeAll(); s.custom = s.custom.filter(c => c.id !== id); s.on = s.on.filter(x => x !== id); return toldAgents();
   },
-  init: () => ({ window: state(win), agents: agentList(), chats: hub.list(), projects: hub.projects, groups: hub.groups, settings: hub.store.data.settings, home: folder() }),
+  init: () => ({ window: state(win), agents: agentList(), chats: hub.list(), projects: hub.projects, groups: hub.groups, settings: hub.store.data.settings, home: folder(), crash: hub.crash.view() }), crashGo: yes => hub.crash.go(!!yes),
   setting: (k, v) => { hub.store.data.settings[k] = v; hub.store.save(); if (k === 'theme') nativeTheme.themeSource = v; },
   items: id => { hub.chat(id); return hub.items(id); },
   create: o => { // from: a chat this one starts out of, so it works in the same place

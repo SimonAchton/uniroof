@@ -1,10 +1,11 @@
 'use strict';
 // Chat list in chats.json, each transcript in chats/<id>.jsonl (one line per item version; the last line for an id wins).
 const fs = require('node:fs'); const path = require('node:path');
+const half = f => { let h; try { h = fs.openSync(f, 'r'); const { size } = fs.fstatSync(h), b = Buffer.alloc(1); return size > 0 && fs.readSync(h, b, 0, 1, size - 1) === 1 && b[0] !== 10; } catch { return false; } finally { if (h !== undefined) fs.closeSync(h); } };
 
 class Store {
   constructor(dir) {
-    this.dir = dir; this.chatDir = path.join(dir, 'chats'); this.file = path.join(dir, 'chats.json');
+    this.begun = new Set(); this.dir = dir; this.chatDir = path.join(dir, 'chats'); this.file = path.join(dir, 'chats.json');
     fs.mkdirSync(this.chatDir, { recursive: true });
     this.data = { chats: [], settings: {} };
     if (fs.existsSync(this.file)) {
@@ -19,7 +20,8 @@ class Store {
     fs.renameSync(this.file + '.tmp', this.file);
   }
   itemsFile(id) { return path.join(this.chatDir, id + '.jsonl'); }
-  append(id, item) { fs.appendFileSync(this.itemsFile(id), JSON.stringify(item) + '\n'); }
+  // A crash can leave half a line at the end; the first new one starts on a line of its own, or both would be lost.
+  append(id, item) { const f = this.itemsFile(id); const cut = !this.begun.has(id) && half(f); fs.appendFileSync(f, (cut ? '\n' : '') + JSON.stringify(item) + '\n'); this.begun.add(id); }
   items(id) {
     const map = new Map();
     let raw = ''; try { raw = fs.readFileSync(this.itemsFile(id), 'utf8'); } catch { return []; }

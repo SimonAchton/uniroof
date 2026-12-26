@@ -4,8 +4,8 @@ const fs = require('node:fs'); const path = require('node:path'); const { fold }
 const IMAGE = /\.(png|jpe?g|gif|webp)$/i; const SAFE = ['ask', 'plan']; const EVENTS = ['chat', 'removed', 'project', 'project-removed', 'groups', 'item', 'delta', 'usage', 'models', 'agents', 'term', 'term-end', 'board'];
 
 const only = (o, keys) => Object.fromEntries(Object.entries(o || {}).filter(([k]) => keys.includes(k)));
-const TEAM = ['teamProjects', 'joinProject', 'waiting', 'approve', 'assign', 'outcome']; // for the project of several computers; the window with the chats has no use for them
-const project = ({ accounts, team, joined, ...p }) => p; const agent = ({ command, install, ...a }) => a; // which sign-ins and programs are used here stays here
+const TEAM = ['teamProjects', 'joinProject', 'waiting', 'approve', 'assign', 'outcome', 'stopped']; // for the project of several computers; the window with the chats has no use for them
+const project = ({ accounts, team, joined, shared, ...p }) => p; const agent = ({ command, install, ...a }) => a; // which sign-ins and programs are used here stays here
 
 function chats(hub, api, data) {
   const kept = path.join(data, 'attachments');
@@ -16,6 +16,8 @@ function chats(hub, api, data) {
   const working = new Map(); // guest id -> what it has set going here, to be ended when it is shut out
   function end(id) { for (const w of working.get(id) || []) { w.over = true; for (const t of w.terms) hub.terminals?.close(t); for (const t of w.typed) if (!w.terms.has(t)) hub.terminals?.write(t, '\x03'); } working.delete(id); hub.stopOver().catch(() => {}); }
 
+  const again = ({ guest, name, ask }) => { const me = { name, guest, ask, over: false, terms: new Set(), typed: new Set() }; if (!working.has(guest)) working.set(guest, new Set()); working.get(guest).add(me); return me; }; // what it had set going before a crash still ends when it is shut out
+
   // --- a project that several computers work on (the other end is team.cjs) ---------------------------------------
   const views = pid => hub.chats.filter(c => c.projectId === pid).map(c => hub.view(c));
   function joinProject(o, guest, me) { // the project there gets its place here: a folder in the shared folder, or one the user has here already
@@ -23,7 +25,7 @@ function chats(hub, api, data) {
     const by = `${guest.id} ${o.key}`; if (!p) { const root = hub.computers.host?.worker.root; if (!root) throw new Error('That computer does not let others use it right now.'); let cwd;
       for (let i = 1; ; i++) { cwd = path.join(root, fine(o.folder || o.name) + (i > 1 ? ` ${i}` : '')); p = hub.projects.find(p => fold(path.resolve(p.cwd)) === fold(cwd)); if (p ? p.joined === by : o.id && i === 1 || !fs.existsSync(cwd) || !fs.readdirSync(cwd).length) break; } // a folder that belongs to something else is left alone, also when it has the same name
       fs.mkdirSync(cwd, { recursive: true }); if (!p) { p = hub.createProject({ name: String(o.name || 'Project').slice(0, 80), cwd }); hub.project(p.id).joined = by; hub.store.save(); } }
-    me.joined.set(p.id, hub.project(p.id).joined === by); const top = hub.computers.host?.worker.root; return { id: p.id, name: p.name, folder: p.cwd, place: top && inside(p.cwd, top) ? path.relative(top, p.cwd).split(path.sep).join('/') : null, chats: views(p.id) };
+    if (hub.project(p.id).shared !== guest.id) { hub.project(p.id).shared = guest.id; hub.store.save(); } me.joined.set(p.id, hub.project(p.id).joined === by); const top = hub.computers.host?.worker.root; return { id: p.id, name: p.name, folder: p.cwd, place: top && inside(p.cwd, top) ? path.relative(top, p.cwd).split(path.sep).join('/') : null, chats: views(p.id) };
   }
   function assign(o, guest, all, me) {
     if (!me.joined.has(o.project)) throw new Error('That project is not shared with this computer.'); const p = hub.project(o.project); const item = String(o.item); const had = hub.chats.find(c => c.projectId === p.id && hub.items(c.id).some(i => i.id === item)); if (had) return hub.view(had); // it came before, and only the answer got lost
@@ -82,7 +84,7 @@ function chats(hub, api, data) {
         if (a?.answers && !SAFE.includes(hub.chat(id).mode)) refuse('This chat works there without asking, so only someone at that computer can answer it.'); // a chat that asks first can be answered from here
         const answers = Object.fromEntries(Object.entries(a?.answers || {}).map(([k, l]) => [k, (Array.isArray(l) ? l : [l]).map(String)])); return api.settle(id, ask, a?.answers ? { answers } : a ? { decision: 'deny' } : null, who);
       },
-      teamProjects: () => hub.projects.map(p => ({ id: p.id, name: p.name, folder: path.basename(p.cwd) })), joinProject: o => joinProject(o || {}, guest, me), waiting: o => waiting(o || {}, guest, me), approve: o => approve(o || {}, guest, me), assign: o => theirs(() => assign(o || {}, guest, all, me)), outcome,
+      teamProjects: () => hub.projects.map(p => ({ id: p.id, name: p.name, folder: path.basename(p.cwd) })), joinProject: o => joinProject(o || {}, guest, me), waiting: o => waiting(o || {}, guest, me), approve: o => approve(o || {}, guest, me), assign: o => theirs(() => assign(o || {}, guest, all, me)), outcome, stopped: o => { if (!me.joined.has(o?.project)) throw new Error('That project is not shared with this computer.'); return hub.crash?.asked(o.project, o) || null; },
       createProject: o => project(api.createProject(only(o, all ? ['name', 'cwd'] : ['name']))), updateProject: (id, p) => project(api.updateProject(id, only(p, all ? ['name', 'collapsed', 'pinned', 'cwd', 'dirs', 'mode'] : ['name', 'collapsed', 'pinned']))),
     };
     if (!all) return use;
@@ -108,6 +110,6 @@ function chats(hub, api, data) {
     });
     pipe.say({ hello: { may, names: only(NAMES, Object.keys(hub.providers)) } });
   }
-  return { chats: join, media, attach, end };
+  return { chats: join, media, attach, end, again };
 }
 module.exports = { chats, EVENTS };

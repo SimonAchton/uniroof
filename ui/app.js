@@ -185,6 +185,13 @@ function askQuit(l) {
   const d = sheet(el('dialog.card', { id: 'quit' }, el('h3', {}, n === 1 ? 'A chat is still working' : `${n} chats are still working`), el('p', {}, 'Quitting stops the work. The conversation so far is saved.'), el('ul.still', {}, ...names),
     el('div.go', {}, el('button.btn.main', { type: 'button', autofocus: true, onclick: () => d.close() }, 'Keep open'), el('button.btn.bad', { type: 'button', onclick: () => call('quit') }, 'Quit'))));
 }
+// Uniroof stopped unexpectedly several times within an hour: it wakes nobody by itself then, here or on a paired computer.
+function askCrash({ held, remote }) {
+  $('crash')?.remove(); if (!held && !remote.length) return; const still = l => el('ul.still', {}, ...[...l.slice(0, 6), ...(l.length > 6 ? [`and ${l.length - 6} more`] : [])].map(t => el('li', {}, el('span', {}, t)))); const go = yes => () => { d.close(); call('crashGo', yes); };
+  const d = sheet(el('dialog.card', { id: 'crash' }, el('h3', {}, 'The work was not continued'), ...(held ? [el('p', {}, `Uniroof stopped unexpectedly ${held.times} times within an hour. So that this does not go round in circles, nobody was told to go on. These chats were working:`), still(held.chats)] : []),
+    ...remote.flatMap(r => [el('p', {}, `On ${r.name} it happened several times within an hour. These chats were working there, and can be woken in the window there:`), still(r.chats)]),
+    el('div.go', {}, held ? el('button.btn.main', { type: 'button', autofocus: true, onclick: go(false) }, 'Leave them') : null, el('button.btn' + (held ? '' : '.main'), { type: 'button', onclick: go(!!held) }, held ? 'Wake them now' : 'OK'))));
+}
 // The connection to the other computer ended. What was typed is kept for when it is back; the page then loads anew.
 function askLost(e) {
   sessionStorage.setItem('drafts', JSON.stringify([...S.drafts].map(([k, d]) => [k, { ...d, quotes: (d.quotes || []).map(({ range, ...q }) => q) }]))); $('lost')?.remove(); const bad = el('p.error', { hidden: true, role: 'alert' });
@@ -488,6 +495,7 @@ function event(e) {
   else if (e.type === 'window') windowState(e);
   else if (e.type === 'open') open(e.id);
   else if (e.type === 'quit') askQuit(e.chats);
+  else if (e.type === 'crash') askCrash(e);
   else if (e.type === 'lost') askLost(e);
   else paneEvent(e);
 }
@@ -511,5 +519,5 @@ addEventListener('DOMContentLoaded', async () => {
     else if (held(e) && k === 'b') does(toggleBar); else if (held(e) && k === 'k') does(() => { document.body.classList.contains('noside') && toggleBar(); $('search').focus(); $('search').select(); }); else if (held(e) && k === 'n') does(() => can('chats', 'use') && create(S.proj || chat()?.projectId || null));
   });
   const i = await api.call('init').catch(e => { S.far ||= { name: 'the other computer', may: {} }; askLost({ text: e.message }); throw e; }); if (i.far) farWindow(i.far); S.settings = i.settings; S.home = i.home; S.groups = i.groups; windowState(i.window); for (const c of i.chats) S.chats.set(c.id, c); for (const p of i.projects) S.projects.set(p.id, p); learnAgents(i.agents || []); drawColors(); startPanes(i.settings); drawAgents(); drawUsage();
-  const l = i.settings.last || {}; if (S.chats.has(l.chat)) open(l.chat); else if (S.projects.has(l.project)) openProject(l.project); else show(); refresh('claude'); refresh('gpt');
+  const l = i.settings.last || {}; if (S.chats.has(l.chat)) open(l.chat); else if (S.projects.has(l.project)) openProject(l.project); else show(); refresh('claude'); refresh('gpt'); if (i.crash) askCrash(i.crash);
 });
