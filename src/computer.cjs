@@ -241,8 +241,8 @@ async function pictures({ pipe, may, host }) {
 
 // --- the side that is used -----------------------------------------------------------------------------------------
 class Host {
-  constructor(dir, { root = path.join(os.homedir(), 'Uniroof Shared'), told = () => {}, hooks = {}, first = 'ask' } = {}) { // hooks: what only Uniroof itself can do (chats, screen, media, attach)
-    this.hooks = hooks; this.first = first; this.views = new Set(); this.asking = new Map(); this.paused = new Set();
+  constructor(dir, { root = path.join(os.homedir(), 'Uniroof Shared'), told = () => {}, answered = () => {}, hooks = {}, first = 'ask' } = {}) { // hooks: what only Uniroof itself can do (chats, screen, media, attach)
+    this.hooks = hooks; this.answered = answered; this.first = first; this.views = new Set(); this.asking = new Map(); this.paused = new Set();
     this.dir = dir; this.me = identity(dir); this.file = path.join(dir, 'guests.json'); try { this.guests = JSON.parse(fs.readFileSync(this.file, 'utf8')); } catch { this.guests = []; } this.worker = new Worker(root, path.join(dir, 'started.txt')); this.parts = new Map(); this.told = told; this.worker.changed = () => told({ type: 'jobs' });
   }
   save() { fs.writeFileSync(this.file, JSON.stringify(this.guests, null, 1), { mode: 0o600 }); }
@@ -261,8 +261,8 @@ class Host {
   peek(g) { let v = [...this.views].find(v => v.peek && v.guest === g.id); if (!v) { v = { guest: g.id, name: g.name, kind: 'screen', peek: true, pipe: { close: () => { clearTimeout(v.t); this.views.delete(v); this.told({ type: 'views' }); } } }; this.views.add(v); this.told({ type: 'views' }); } clearTimeout(v.t); v.t = setTimeout(v.pipe.close, 10000); v.t.unref?.(); }
   resume(id) { this.paused.delete(id); this.told({ type: 'guests' }); }
   // A command waits for a yes at this computer, at most ten minutes.
-  ask(guest, j) { return new Promise(done => { const end = yes => { if (!this.asking.delete(j.id)) return; clearTimeout(t); done(yes); this.told({ type: 'jobs' }); }; const t = setTimeout(end, 600000, false); t.unref?.(); this.asking.set(j.id, { id: j.id, name: guest.name, guest: guest.id, command: visible(j.command), folder: j.folder, end }); j.done.then(() => end(false)); this.told({ type: 'ask', id: j.id, name: guest.name, command: visible(j.command), folder: j.folder }); }); }
-  answer(job, yes) { this.asking.get(job)?.end(!!yes); }
+  ask(guest, j) { return new Promise(done => { const end = (yes, who) => { if (!this.asking.delete(j.id)) return; clearTimeout(t); this.answered({ computer: guest.name, asked: 'run a command here', detail: visible(j.command).slice(0, 300), answer: yes ? 'allow' : 'deny', via: 'unknown', ...who }); done(yes); this.told({ type: 'jobs' }); }; const t = setTimeout(end, 600000, false, { via: 'timeout, ten minutes' }); t.unref?.(); this.asking.set(j.id, { id: j.id, name: guest.name, guest: guest.id, command: visible(j.command), folder: j.folder, end }); j.done.then(() => end(false, { via: 'the command was stopped before' })); this.told({ type: 'ask', id: j.id, name: guest.name, command: visible(j.command), folder: j.folder }); }); }
+  answer(job, yes, who) { this.asking.get(job)?.end(!!yes, who); }
   async start(port = PORT) {
     this.sweep(); this.tidying = setInterval(() => this.tidy(), T.keep / 6); this.tidying.unref?.(); const sockets = this.sockets = new Set(); this.server = https.createServer({ key: this.me.key, cert: this.me.cert, requestCert: true, rejectUnauthorized: false, minVersion: 'TLSv1.3' }, (q, r) => this.handle(q, r).catch(e => { if (!r.headersSent) { r.writeHead(e.status || 500, { 'content-type': 'application/json' }); r.end(JSON.stringify({ error: e.message })); } else r.destroy(); }));
     this.server.on('connection', s => { if (!/^(::ffff:)?(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.)/.test(s.remoteAddress || '')) s.destroy(); }); this.server.on('secureConnection', s => { alive(s); sockets.add(s); s.on('close', () => sockets.delete(s)); }); this.server.on('tlsClientError', () => {}); this.server.requestTimeout = 0;

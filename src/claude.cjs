@@ -73,7 +73,7 @@ class Claude {
   }
   // The user's hard blocks. A hook decides before every step, also in full access and for Claude's own helper agents.
   blocked(chat, i) {
-    const r = this.hub.keeper?.tool(chat, i.tool_name, i.tool_input); if (!r) return {};
+    const r = this.hub.keeper?.tool(chat, i.tool_name, i.tool_input); if (!r) return {}; if (r.note) this.hub.ruled?.(chat, i.tool_name, 'a hard block of the project', 'deny');
     return { hookSpecificOutput: { hookEventName: 'PreToolUse', ...(r.input ? { permissionDecision: 'allow', updatedInput: r.input } : { permissionDecision: 'deny', permissionDecisionReason: r.note }) } };
   }
   // Gives a general helper without a chosen model the one that fits its task.

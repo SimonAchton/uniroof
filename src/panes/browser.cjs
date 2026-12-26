@@ -48,7 +48,7 @@ class Browser {
   // --- used by the chats themselves ---
   async allowed(chat, url) {
     if (url === 'about:blank' || !url) return; const u = new URL(url); if (u.protocol === 'file:') { const r = u.host ? '..' : path.relative(chat.cwd, fileURLToPath(u)); if (r.startsWith('..') || path.isAbsolute(r)) throw new Error('Only files in your working folder can be opened.'); return; }
-    const s = this.hub.state(chat.id); if (LOCAL.test(u.hostname) || chat.mode === 'full' || chat.sites?.includes(u.host) || s.turn?.sites?.has(u.host)) return;
+    const s = this.hub.state(chat.id); if (LOCAL.test(u.hostname) || chat.mode === 'full' || s.turn?.sites?.has(u.host)) return; if (chat.sites?.includes(u.host)) return this.hub.ruled(chat, `use ${u.host} in the browser`, `allowed earlier for the whole chat: ${u.host}`);
     const a = await this.hub.ask(chat.id, { ask: 'permission', title: `${NAMES[chat.provider]} wants to use ${u.host} in the browser`, detail: url, always: true }); if (!a || a.decision === 'deny') throw new Error('The user did not allow this site. Do not try another way to reach it.');
     if (a.decision === 'always') { chat.sites = [...(chat.sites || []), u.host]; this.hub.changed(chat); } else if (s.turn) (s.turn.sites ||= new Set()).add(u.host);
   }

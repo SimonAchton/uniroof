@@ -6,10 +6,11 @@ const prefer = (now, was) => fs.existsSync(now) || !fs.existsSync(was) ? now : w
 const DATA = process.env.UNIROOF_DATA || prefer(path.join(os.homedir(), '.uniroof'), path.join(os.homedir(), '.switchboard'));
 app.setPath('userData', path.join(DATA, 'window')); app.setAppUserModelId('Uniroof');
 const { search, Index } = require('./search.cjs'); const brief = require('./brief.cjs'); const { Guard, guide: blocked } = require('./blocks.cjs'); const copies = require('./copies.cjs'); const { instructions } = require('./peer-tools.cjs'); const { Handover } = require('./handover.cjs'); const { Store } = require('./store.cjs'); const { Hub, NAMES, uid } = require('./hub.cjs'); const { Claude } = require('./claude.cjs'); const { Codex } = require('./codex.cjs'); const { PeerHttp } = require('./mcp-http.cjs'); const { Acp } = require('./acp.cjs'); const agentKit = require('./agents.cjs'); const { Accounts } = require('./accounts.cjs'); const { Router } = require('./router.cjs'); const { Terminals } = require('./panes/terminal.cjs'); const { Browser } = require('./panes/browser.cjs'); const files = require('./panes/files.cjs');
-const { shape, state, act } = require('./shape.cjs'); const { Program } = require('./claude-program.cjs'); const { Computers } = require('./computers.cjs'); const { Far } = require('./far.cjs'); const { Team } = require('./team.cjs'); const { share, Sign } = require('./share.cjs'); const remoteChats = require('./remote-chats.cjs'); const { wake } = require('./wake.cjs');
+const { shape, state, act } = require('./shape.cjs'); const { Program } = require('./claude-program.cjs'); const { Computers } = require('./computers.cjs'); const { tell } = require('./approvals.cjs'); const { Far } = require('./far.cjs'); const { Team } = require('./team.cjs'); const { share, Sign } = require('./share.cjs'); const remoteChats = require('./remote-chats.cjs'); const { wake } = require('./wake.cjs');
 const { WIN, MAC, fold, fullPath, endAll } = require('./platform.cjs');
 
 const callers = new Map(); // which calls each window may make
+const touched = new Map(); let from = null; // the last real click or key in each window, and the window whose call is being taken: for approvals.log
 let win, hub, peer, program, far, sign, sure = false; // sure: the user chose to quit although chats are working
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
@@ -29,7 +30,7 @@ const menus = () => [...(MAC ? [{ role: 'appMenu' }] : []), { role: 'editMenu' }
 const ticks = p => { const l = p.brief && brief.watch(p.cwd, p.ticks); if (l) { p.ticks = l; hub.store.save(); } }; // the day each piece was first seen ticked
 async function start() {
   await fullPath();
-  hub = new Hub(new Store(DATA)); hub.ready = new Map(); hub.keeper = new Guard(hub, path.join(DATA, 'blocks')); peer = new PeerHttp(hub); await peer.start(); index = new Index(path.join(DATA, 'search'), process.env.UNIROOF_HISTORY); if (!process.env.UNIROOF_DATA) setTimeout(() => index.update().catch(() => {}), 8000); // builds quietly after start-up
+  hub = new Hub(new Store(DATA)); hub.log = o => tell(DATA, o); hub.ready = new Map(); hub.keeper = new Guard(hub, path.join(DATA, 'blocks')); peer = new PeerHttp(hub); await peer.start(); index = new Index(path.join(DATA, 'search'), process.env.UNIROOF_HISTORY); if (!process.env.UNIROOF_DATA) setTimeout(() => index.update().catch(() => {}), 8000); // builds quietly after start-up
   require('./pictures.cjs').dir = path.join(DATA, 'attachments', 'earlier'); const own = path.join(DATA, 'accounts'); program = new Program(DATA); hub.providers = { claude: new Accounts(hub, 'claude', own, a => new Claude(hub, DATA, a, program)), gpt: new Accounts(hub, 'gpt', own, a => new Codex(hub, peer, a)) };
   Accounts.tidy(own, hub.providers); hub.router = new Router(hub); for (const a of agentKit.catalogue(hub.store.data.settings)) addAgent(a);
   instructions.extra = c => { const p = c.projectId && hub.projects.find(x => x.id === c.projectId); return p?.brief && brief.state(p.cwd) ? brief.guide(p.name, path.join(p.cwd, brief.DIR), c.role === 'manager', brief.has(p.cwd, 'HUB.md'), brief.page(path.join(DATA, 'hubs'), c, p)) : ''; };
@@ -58,7 +59,7 @@ async function start() {
 }
 // Every window stays on its own page, opens links in the user's browser, and may only make the calls given to it.
 function dress(w, round) { const { webContents: x } = w; if (round) { shape(w, s => x.send('event', { type: 'window', ...s })); if (!WIN) { const paint = () => w.setBackgroundColor(paper()); nativeTheme.on('updated', paint); w.on('closed', () => nativeTheme.off('updated', paint)); } } x.setWindowOpenHandler(({ url }) => { external(url); return { action: 'deny' }; }); x.on('will-navigate', (e, url) => { if (url !== x.getURL()) { e.preventDefault(); external(url); } }); }
-function allowed(w, run) { const { id } = w.webContents; callers.set(id, run); w.on('closed', () => callers.delete(id)); }
+function allowed(w, run) { const { id } = w.webContents; callers.set(id, run); w.webContents.on('input-event', (_, i) => { const what = /^mouse(Down|Up)$/.test(i.type) ? 'mouse' : /key(Down|Up)$/i.test(i.type) ? 'keyboard' : /^(touch|gestureTap)/.test(i.type) ? 'touch' : null; if (what) touched.set(id, { what, at: Date.now() }); }); w.on('closed', () => { callers.delete(id); touched.delete(id); }); }
 app.on('window-all-closed', () => app.quit());
 // Everything is saved and every program we started is ended, then the process stops at once: waiting for the system to tidy up shells can hang and would block the next start.
 let leaving = false;
@@ -111,7 +112,7 @@ const API = {
   openLink: async (o, p, show) => { files.inside(place(o), p); const root = fs.realpathSync.native(place(o)); let f; try { f = fs.realpathSync.native(path.resolve(place(o), p)); } catch { throw new Error(`It is not there: ${p}`); } files.inside(root, f); const rel = path.relative(root, f) || '.'; if (WIN && rel.includes(':')) throw new Error('That is not a file or folder.'); return show ? API.showFile(o, rel) : API.openFile(o, rel); },
   computers: () => hub.computers.state(), computersLook: () => hub.computers.refresh(), computersGoOn: on => hub.computers.goOn(!!on), computersAround: () => hub.computers.around(), computerPair: (to, code) => hub.computers.pair(to, code), computerSet: (id, p) => hub.computers.set(id, p), computerRemove: id => { far.closeAll(id); hub.team.forget(id); return hub.computers.remove(id); }, openChats: (id, chat) => far.chats(id, chat),
   team: () => hub.team.state(), teamAdd: (id, o) => hub.team.add(id, o), teamUse: (id, computer, text) => hub.team.use(id, computer, text), teamDrop: (id, computer) => hub.team.drop(id, computer), teamProjects: computer => hub.team.projects(computer), openScreen: id => far.screen(id), computerStop: (id, job) => hub.computers.stop(id, job),
-  hostSet: on => hub.computers.setHost(on), hostCode: () => hub.computers.code(), hostRemove: id => hub.computers.host?.remove(id), hostStop: () => { hub.computers.host?.halt(); }, hostLevel: (id, l) => hub.computers.host?.set(id, l), hostApprove: (id, on) => hub.computers.host?.approve(id, on === true), hostResume: id => hub.computers.host?.resume(id), hostAnswer: (job, yes, always) => hub.computers.allow(job, yes, always),
+  hostSet: on => hub.computers.setHost(on), hostCode: () => hub.computers.code(), hostRemove: id => hub.computers.host?.remove(id), hostStop: () => { hub.computers.host?.halt(); }, hostLevel: (id, l) => hub.computers.host?.set(id, l), hostApprove: (id, on) => hub.computers.host?.approve(id, on === true), hostResume: id => hub.computers.host?.resume(id), hostAnswer: (job, yes, always) => hub.computers.allow(job, yes, always, from),
   agents: () => agentList(),
   setAgent: (id, on) => { const s = hub.store.data.settings.agents; s.on = s.on.filter(x => x !== id); if (on) { if (!agentList().some(a => a.id === id)) throw new Error('Unknown agent.'); s.on.push(id); } return toldAgents(); },
   addAgent: (name, command) => {
@@ -169,7 +170,7 @@ const API = {
   },
   feed: id => hub.feed(id), sendProject: (id, text, files, to) => hub.sendProject(id, text, files, to, mode()), stopProject: id => hub.stopProject(id),
   update: (id, patch) => hub.update(id, patch), remove: id => hub.remove(id), send: (id, text, files) => hub.sendUser(id, text, files), stop: id => hub.stop(id),
-  settle: (id, ask, answer) => hub.settle(id, ask, answer),
+  settle: (id, ask, answer, who) => hub.settle(id, ask, answer, from || who),
   status: p => provider(p).status(), models: p => provider(p).models(),
   accounts: p => provider(p).list(), account: (p, id) => provider(p).look(id), useAccount: (p, id, all) => provider(p).use(id, all), goOn: ids => hub.goOn(ids), nameAccount: (p, id, name) => provider(p).rename(id, name), removeAccount: (p, id) => provider(p).remove(id), addAccount: async p => provider(p).add(external, await way(p)), cancelSignIn: p => provider(p).cancelSignIn(),
   signIn: async (p, id) => provider(p).signIn(id || provider(p).active, external, await way(p)),
@@ -190,5 +191,6 @@ const API = {
 };
 ipcMain.handle('api', async (e, name, args) => {
   const run = callers.get(e.sender.id); if (!run || e.senderFrame !== e.sender.mainFrame) return { error: 'Not allowed.' };
-  try { return { value: await run(name, args) }; } catch (err) { return { error: err.message || String(err), code: err.code }; }
+  const { id } = e.sender, l = touched.get(id); let work; from = { via: 'window', window: id, input: l ? `${l.what}, ${Date.now() - l.at} ms before` : 'none' };
+  try { try { work = run(name, args); } finally { from = null; } return { value: await work }; } catch (err) { return { error: err.message || String(err), code: err.code }; }
 });

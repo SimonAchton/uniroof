@@ -30,4 +30,6 @@ function reserved(item, { dirs, data }) {
 }
 // One line for each answer, also for those that were refused. If it cannot be written, nothing is answered.
 const note = (data, o) => fs.appendFileSync(path.join(data, 'approvals.log'), JSON.stringify({ at: new Date().toISOString(), ...o }) + '\n', { mode: 0o600 });
-module.exports = { reserved, note };
+// The same for every other answer the app takes: who gave it, and how. The user is not held up when it cannot be written.
+const tell = (data, o) => { try { note(data, o); } catch (e) { console.error('approvals.log cannot be written:', e.message); } };
+module.exports = { reserved, note, tell };

@@ -50,12 +50,12 @@ class Computers {
   // --- this computer, used by others -----------------------------------------------------------------------------
   async setHost(on) {
     this.s.host = !!on; this.hub.store.save(); this.hostError = null; if (!on) { this.host?.stop(); this.host = null; return this.tell(); } if (this.host) return;
-    const h = new Host(this.dir, { root: process.env.UNIROOF_SHARED || path.join(os.homedir(), 'Uniroof Shared'), hooks: this.hooks, told: e => { this.tell(); if (e.type !== 'jobs' && e.type !== 'code') this.hub.emit('used', e); } });
+    const h = new Host(this.dir, { root: process.env.UNIROOF_SHARED || path.join(os.homedir(), 'Uniroof Shared'), hooks: this.hooks, answered: o => this.hub.log?.(o), told: e => { this.tell(); if (e.type !== 'jobs' && e.type !== 'code') this.hub.emit('used', e); } });
     try { await h.start(process.env.UNIROOF_PORT === undefined ? undefined : Number(process.env.UNIROOF_PORT)); this.host = h; } catch (e) { h.stop(); this.hostError = e.code === 'EADDRINUSE' ? 'Another copy of Uniroof on this computer already does this.' : e.message; } this.tell();
   }
   code() { if (!this.host) throw new Error('Turn on "Let other computers use this one" first.'); this.host.offer(); this.tell(); }
 
-  allow(job, yes, always) { const h = this.host; const a = h?.asking.get(job); if (!a) return; if (yes && always) { const g = h.guests.find(g => g.id === a.guest); h.set(a.guest, { ...level(g.may), run: 'on' }); } h.answer(job, yes); }
+  allow(job, yes, always, who) { const h = this.host; const a = h?.asking.get(job); if (!a) return; if (yes && always) { const g = h.guests.find(g => g.id === a.guest); h.set(a.guest, { ...level(g.may), run: 'on' }); } h.answer(job, yes, { ...who, ...(yes && always ? { always: true } : {}) }); }
 
   // --- the others, used by this one ------------------------------------------------------------------------------
   get(id) { const c = this.s.list.find(c => c.id === id); if (!c) throw new Error('That computer is no longer paired.'); return c; }
@@ -93,7 +93,7 @@ class Computers {
   // --- for the chats ---------------------------------------------------------------------------------------------
   find(ref) { const r = String(ref).trim().toLowerCase(); const l = this.s.list.filter(c => c.id === r || c.name.toLowerCase() === r); if (l.length !== 1) throw new Error(`No paired computer is called "${ref}". ${this.s.list.length ? 'Paired: ' + this.s.list.map(c => c.name).join(', ') + '.' : 'None is paired yet: the user does that under Usage, Computers.'}`); return l[0]; }
   async may(chat, c, title, detail) { // c: a paired computer, or null for this one
-    if (chat.mode === 'plan') throw new Error('This chat is in plan mode, so nothing may run on other computers yet.'); const id = c?.id || 'here'; if (chat.mode === 'full' || c?.trust === 'always' || chat.computers?.includes(id)) return;
+    if (chat.mode === 'plan') throw new Error('This chat is in plan mode, so nothing may run on other computers yet.'); const id = c?.id || 'here'; if (chat.mode === 'full') return; const rule = c?.trust === 'always' ? `${c.name} may be used without asking` : chat.computers?.includes(id) ? `allowed earlier for the whole chat: ${c?.name || 'this computer'}` : null; if (rule) return this.hub.ruled?.(chat, title, rule);
     const { NAMES } = require('./hub.cjs'); const a = await this.hub.ask(chat.id, { ask: 'permission', title: `${NAMES[chat.provider]} wants to ${title}`, reason: c ? `${c.name} is another of your computers. "Allow in this chat" covers everything this chat does there.` : undefined, detail, always: true }); if (!a || !['allow', 'always'].includes(a.decision)) throw new Error('The user did not allow this. Do not try another way.');
     if (a.decision === 'always') { chat.computers = [...(chat.computers || []), id]; this.hub.changed(chat); }
   }
