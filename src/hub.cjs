@@ -185,7 +185,7 @@ class Hub extends EventEmitter {
     else if (lines.length) job.text = `[Conversation so far, carried over from an earlier part of this chat. Continue it naturally.]\n\n${lines.join('\n\n')}\n\n[End of the carried-over part. The new message:]\n\n${job.text}`;
   }
   async next(c, again) {
-    const s = this.state(c.id); if (!again && (s.busy || !s.queue.length)) return; if (this.closing && s.queue.some(j => j.taken)) return; // closing ends the turn: a result from elsewhere is read after the next start, not now
+    const s = this.state(c.id); if (!again && !s.busy && s.woken) { again = s.woken; s.woken = null; } if (!again && (s.busy || !s.queue.length)) return; if (this.closing && s.queue.some(j => j.taken)) return; // closing ends the turn: a result from elsewhere is read after the next start, not now
     const job = again || s.queue[0]; const jobs = [job]; if (!again && job.isReply) while (s.queue[jobs.length]?.isReply) jobs.push(s.queue[jobs.length]);
     if (!again) { // a waiting message moves to where it is answered. When that cannot be written down, all stay in line and it is tried again
       try { for (const j of jobs) if (j.item.queued || j.taken) { const l = this.items(c.id); const n = l.findIndex(i => i.id === j.item.id); const was = l[n]; const { queued } = j.item; if (queued) l.splice(n, 1); try { this.put(c.id, { ...j.item, ...(queued ? { at: Date.now(), queued: false, moved: true } : {}), ...(j.taken ? { open: true } : {}) }); } catch (e) { const m = l.findIndex(i => i.id === j.item.id); if (m >= 0) l.splice(m, 1); l.splice(n, 0, was); throw e; } } } // open: not known yet whether the AI got it
@@ -193,14 +193,15 @@ class Hub extends EventEmitter {
       s.queue.splice(0, jobs.length); job.open = jobs.filter(j => j.taken);
     } s.busy = true;
     for (const j of again ? [] : jobs.slice(1)) { if (j.from?.ask && !job.from?.ask || !job.from) job.from = j.from; job.text += '\n\n' + j.text; job.files = [...job.files, ...j.files]; job.depth = Math.max(job.depth, j.depth); } // answers that arrived together are read together
+    const { own } = job; job.own = null; if (!own) s.last = { depth: job.depth, from: job.from };
     s.turn = { job, answer: '', stopped: false }; const raw = job.raw ??= job.text; const given = job.given ??= job.files;
-    let error = null; s.choosing = !c.model; this.changed(c);
+    let error = null, more = false; s.choosing = !c.model && !own; this.changed(c);
     try {
       await this.ready?.get(c.id); // its folder is still being set up or put back
-      if (this.providers[c.provider] && s.renew) { s.renew = false; await this.providers[c.provider].configure?.(c, true); }
+      if (this.providers[c.provider] && s.renew && !own) { s.renew = false; await this.providers[c.provider].configure?.(c, true); }
       await this.keeper?.before(c); // protected files, to compare afterwards
-      await this.route(c, job); s.choosing = false; this.changed(c);
-      if (!s.turn.stopped) await (job.action === 'compact' ? this.providers[c.provider].compact(c, job) : this.providers[c.provider].turn(c, job));
+      if (!own) await this.route(c, job); s.choosing = false; this.changed(c);
+      if (own) more = await own; else if (!s.turn.stopped) await (job.action === 'compact' ? this.providers[c.provider].compact(c, job) : this.providers[c.provider].turn(c, job));
     } catch (e) { error = e; }
     s.choosing = false; await this.keeper?.after(c).catch(() => {}); if (!this.chats.includes(c)) return; // deleted while running
     for (const i of this.items(c.id)) if (i.live) this.put(c.id, { ...i, live: false, ...(i.status === 'running' ? { status: 'stopped' } : {}) });
@@ -226,7 +227,12 @@ class Hub extends EventEmitter {
     if (last && !error) this.put(c.id, { id: last.id, final: true, run: c.run });
     s.busy = false; s.turn = null; s.agents.clear(); c.unread = true; c.syncedAt = Date.now(); this.changed(c, true);
     job.done?.({ answer, error, stopped }); if (job.replyTo) this.reply(c, job, stopped ? '(The user stopped this chat before it finished.)' : error ? `(This chat could not answer: ${error.message})` : answer || '(No text answer.)');
-    this.emit('turn-end', c, { error, stopped }); this.next(c);
+    this.emit('turn-end', c, { error, stopped, more }); this.next(c);
+  }
+  // The AI goes on by itself (over: until it is done), because something it left running has reported back. It does so for whoever the last message was from, with the same limits.
+  woken(c, over) {
+    const s = this.state(c.id); const { depth = 0, from } = s.last || {}; over.catch(() => {}); if (from?.over) { this.providers[c.provider].close(c); return; }
+    s.woken = { own: over, depth, from, text: 'Go on where you stopped.', files: [], item: { id: this.items(c.id).at(-1)?.id } }; this.next(c);
   }
   // The AI has shown that it got the message, or its turn is over: only now a result from elsewhere is off the list it is kept in.
   taken(id, job) { const l = job.open; if (!l?.length) return; job.open = null; for (const j of l) { try { this.put(id, { id: j.item.id, open: false }); } catch (e) { console.error(e.message); } j.taken(); } }

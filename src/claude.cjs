@@ -4,7 +4,7 @@ const fs = require('node:fs'); const path = require('node:path'); const os = req
 const { cleanEnv, attached } = require('./env.cjs'); const { peerTools, instructions, OURS, SENDS, describe: ours } = require('./peer-tools.cjs'); const usage = require('./usage.cjs'); const pictures = require('./pictures.cjs'); const transcript = require('./transcript.cjs');
 const { Program } = require('./claude-program.cjs');
 const { WIN, fold } = require('./platform.cjs');
-const IDLE_MS = 15 * 60e3;
+const REST = { idle: 15 * 60e3, most: 4 * 3600e3 }; // a chat's program is closed this long after its last answer; what it left running keeps it open, each for at most the second time
 const MODES = { plan: 'plan', ask: 'default', edit: 'acceptEdits', auto: 'auto', full: 'bypassPermissions' };
 const IMAGES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' };
 const coded = (msg, code) => Object.assign(new Error(msg), { code });
@@ -51,13 +51,13 @@ class Claude {
   }
   async open(chat, want) {
     const { query, createSdkMcpServer, tool } = await this.sdk;
-    const run = { todos: new Map(), input: [], wake: null, closed: false, done: null, blocks: new Map(), streamed: new Set() };
+    const run = { todos: new Map(), input: [], wake: null, closed: false, done: null, own: null, held: null, work: new Map(), quiet: Date.now(), mode: chat.mode, blocks: new Map(), streamed: new Set() };
     async function* feed() { while (!run.closed) { if (run.input.length) yield run.input.shift(); else await new Promise(r => { run.wake = r; }); } }
     const server = createSdkMcpServer({ name: 'uniroof', version: '1.0.0', alwaysLoad: true,
       tools: peerTools(this.hub, chat.id).map(t => tool(t.name, t.description, t.schema, t.run, { annotations: { readOnlyHint: t.readOnly } })) });
     fs.mkdirSync(chat.cwd, { recursive: true }); run.model = want.model || null; run.effort = want.effort || null;
     run.q = query({ prompt: feed(), options: {
-      cwd: chat.cwd, additionalDirectories: this.hub.dirs?.(chat) || [], pathToClaudeCodeExecutable: this.program.exe, env: { ...this.env(), CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1' },
+      cwd: chat.cwd, additionalDirectories: this.hub.dirs?.(chat) || [], pathToClaudeCodeExecutable: this.program.exe, env: { ...this.env(), CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1', CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '1' },
       ...(want.model ? { model: want.model } : {}), ...(want.effort ? { effort: want.effort } : {}), agents: HELPERS,
       hooks: { PreToolUse: [{ hooks: [async i => this.blocked(chat, i)], timeout: 20 }, { matcher: 'Agent', hooks: [i => this.helper(chat, i)], timeout: 20 }] },
       ...(chat.session ? { resume: chat.session } : chat.forkFrom ? { resume: chat.forkFrom, forkSession: true } : {}),
@@ -86,7 +86,7 @@ class Claude {
     let failure = null;
     try { for await (const m of run.q) this.message(chat, run, m); } catch (e) { failure = e; }
     run.closed = true; if (this.runs.get(chat.id) === run) this.runs.delete(chat.id);
-    run.done?.reject(failure || new Error('Claude stopped unexpectedly.' + (run.stderr ? '\n' + run.stderr : '')));
+    for (const d of [run.done, run.own]) d?.reject(failure || new Error('Claude stopped unexpectedly.' + (run.stderr ? '\n' + run.stderr : '')));
   }
   message(chat, run, m) {
     if (m.type === 'system' && m.subtype === 'init') {
@@ -94,10 +94,15 @@ class Claude {
       if (chat.session !== m.session_id) { run.fresh = !chat.session; run.previous = chat.session; run.fork = chat.forkFrom; chat.session = m.session_id; chat.forkFrom = null; }
       this.hub.changed(chat); return;
     }
+    if (m.type === 'system' && m.subtype === 'background_tasks_changed') { // always the whole list of what still runs
+      run.work = new Map(m.tasks.filter(t => !t.ambient).map(t => [t.task_id, run.work.get(t.task_id) || { at: Date.now(), name: t.description }])); run.quiet = Date.now(); this.rest(chat, run); return;
+    }
+    if (m.type === 'system' && m.subtype === 'session_state_changed') { if (m.state === 'idle') { if (run.held && run.done) this.finish(chat, run, run.held); run.own?.resolve(run.work.size > 0); } return; }
     if (m.type === 'rate_limit_event') { this.used(usage.claudeEvent(m.rate_limit_info, this.usage)); return; }
     if (m.type === 'system' && m.subtype === 'task_started' && m.subagent_type) { this.hub.agent(chat.id, m.task_id, { name: m.description }); return; }
     if (m.type === 'system' && m.subtype === 'task_notification') { this.hub.agent(chat.id, m.task_id, null); return; }
     if (m.parent_tool_use_id) return; // helper agents: only their final result is shown
+    if (!run.done && !run.own && (m.type === 'assistant' || m.type === 'stream_event' && m.event.type === 'message_start')) this.woke(chat, run);
     if (m.type === 'stream_event') { this.stream(chat, run, m.event); return; }
     if (m.type === 'assistant') {
       m.message.content.forEach((b, n) => {
@@ -112,16 +117,34 @@ class Claude {
       for (const b of m.message.content) { const tool = b.type === 'tool_result' && this.hub.items(chat.id).find(i => i.id === b.tool_use_id); if (!tool) continue; const pics = tool.pics ? [] : pictures.within(b.content);
         this.hub.put(chat.id, { id: b.tool_use_id, status: b.is_error ? 'failed' : 'done', output: cap(flat(b.content)), live: false, ...(pics.length ? { pics } : {}) }); }
     }
-    if (m.type === 'result') {
-      const text = m.result ?? (m.errors || []).join('\n'); const d = run.done; run.done = null; run.todos.clear(); if (!d) return; if (!m.is_error) this.measure(chat, run);
+    if (m.type === 'result') { // one that answers a report from what it left running, while a message waits: that message is answered next, or was answered along with it when nothing follows
+      if (run.done && m.origin?.kind === 'task-notification') run.held = m; else this.finish(chat, run, m);
+    }
+  }
+  finish(chat, run, m) {
+      const text = m.result ?? (m.errors || []).join('\n'); const d = run.done || run.own; run.done = run.held = null; run.todos.clear(); if (!d) return; if (!m.is_error) this.measure(chat, run);
       if (m.is_error && /not logged in|\/login|invalid api key|authentication/i.test(text)) {
         if (run.fresh) { chat.session = null; chat.forkFrom = run.fork || null; } // nothing was said yet: start clean after signing in
         d.reject(coded('Claude is not signed in yet.', 'signin-claude'));
       } else if (m.is_error && /usage limit|limit reached|hit your .*limit/i.test(text)) d.reject(coded(text, 'limit'));
       else if (m.is_error) d.reject(new Error(text || 'Claude could not finish this answer.'));
-      else { run.fresh = false; this.hub.answer(chat.id, text); d.resolve(); }
-    }
+      else { run.fresh = false; this.hub.answer(chat.id, text); d.resolve(run.work.size > 0); }
   }
+  // Claude began to answer by itself, because something it left running reported back. For the hub that is a turn like any other.
+  woke(chat, run) {
+    const own = run.own = {}; own.over = new Promise((resolve, reject) => Object.assign(own, { resolve, reject })); clearTimeout(run.idle);
+    const end = e => { run.own = null; if (e?.code) this.shut(chat.id); const now = Date.now(); if (![...run.work.values()].some(w => now - w.at >= REST.most)) run.quiet = now; this.rest(chat, run); }; own.over.then(() => end(), end); // an endless one that reports for ever does not put off the end
+    this.hub.woken?.(chat, own.over);
+  }
+  // Sets when the program of a chat that does nothing is closed.
+  rest(chat, run) {
+    clearTimeout(run.idle); if (run.closed || run.done || run.own) return; if (run.mode !== chat.mode) this.narrow(chat, run);
+    run.idle = setTimeout(() => {
+      const left = [...run.work.values()].map(w => w.name).filter(Boolean).join(', '); this.shut(chat.id); if (left) this.hub.put(chat.id, { kind: 'note', text: `No longer waiting for what was left running here, after ${REST.most / 3600e3} hours: ${left}` });
+    }, Math.max(0, Math.max(run.quiet + REST.idle, ...[...run.work.values()].map(w => w.at + REST.most)) - Date.now())); run.idle.unref?.();
+  }
+  // It may go on by itself for hours: the access the user has chosen meanwhile counts for that too. Full access waits for the next message.
+  narrow(chat, run) { const mode = run.mode = chat.mode; if (mode !== 'full') run.q.setPermissionMode(MODES[mode]).catch(() => { if (this.runs.get(chat.id) === run && !run.done) this.shut(chat.id); }); }
   used(u) { this.usage = u; this.hub.emit('event', { type: 'usage', provider: 'claude', account: this.account.id, usage: u }); }
   async plan(q) { const r = await q.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true }); if (r.rate_limits_available) this.used(usage.claude(r)); }
   measure(chat, run) { // after an answer: how full the conversation is, and at most once a minute how much of the plan is used
@@ -161,7 +184,7 @@ class Claude {
   }
 
   async turn(chat, job) {
-    let run = this.runs.get(chat.id);
+    let run = this.runs.get(chat.id); if (run?.own) { await run.own.over.catch(() => {}); if (this.hub.state(chat.id).turn?.stopped) return; run = this.runs.get(chat.id); }
     if (run?.stale) { this.shut(chat.id); run = null; }
     const want = job.run || { model: chat.model, effort: chat.effort };
     if (run && ((want.model || null) !== run.model || (want.effort || null) !== run.effort)) {
@@ -179,18 +202,18 @@ class Claude {
     try {
       await new Promise((resolve, reject) => { run.done = { resolve, reject }; run.input.push({ type: 'user', message: { role: 'user', content }, parent_tool_use_id: null }); run.wake?.(); });
     } catch (e) { if (e.code) this.shut(chat.id); throw e; }
-    finally { run.idle = setTimeout(() => this.shut(chat.id), IDLE_MS); run.idle.unref?.(); }
+    finally { run.quiet = Date.now(); this.rest(chat, run); }
   }
   compact(chat, job) { return this.turn(chat, { ...job, text: '/compact' }); }
   async commands(chat) {
     const run = this.runs.get(chat.id); const list = q => q.supportedCommands(); const l = run ? await list(run.q) : await (this.cmds ||= new Map()).get(chat.cwd) || await this.aside(list, { cwd: fs.existsSync(chat.cwd) ? chat.cwd : this.dir, settingSources: ['user', 'project', 'local'] });
     (this.cmds ||= new Map()).set(chat.cwd, l); return l.filter(c => !c.builtin).map(c => ({ name: c.name, note: c.description }));
   }
-  configure(chat) { const r = this.runs.get(chat.id); if (r) r.stale = true; } // reopened with the new settings on the next message
+  configure(chat) { const r = this.runs.get(chat.id); if (r) { r.stale = true; this.rest(chat, r); } } // reopened with the new settings on the next message
   async stop(chat) {
     const run = this.runs.get(chat.id); if (!run) return;
     await Promise.race([run.q.interrupt().catch(() => {}), new Promise(r => setTimeout(r, 4000))]);
-    setTimeout(() => { if (run.done) this.shut(chat.id); }, 4000).unref?.();
+    setTimeout(() => { if (run.done || run.own) this.shut(chat.id); }, 4000).unref?.();
   }
   shut(id) { const r = this.runs.get(id); if (!r) return; this.runs.delete(id); r.closed = true; clearTimeout(r.idle); r.wake?.(); r.q.close(); }
   async close(chat) { this.shut(chat.id); }
@@ -265,4 +288,4 @@ class Claude {
     return items;
   }
 }
-module.exports = { Claude };
+module.exports = { Claude, REST };

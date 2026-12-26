@@ -41,7 +41,7 @@ async function start() {
   hub.on('event', e => { if (win && !win.isDestroyed()) win.webContents.send('event', e); }); hub.team.start();
   hub.on('attention', c => notify(c, 'Needs your answer'));
   hub.on('turn-end', c => { const p = c.projectId && hub.projects.find(x => x.id === c.projectId); if (p?.brief) { try { ticks(p); } catch { /* unreadable just now */ } hub.emit('event', { type: 'board', id: p.id }); } });
-  hub.on('turn-end', (c, r) => { if (!r.stopped) notify(c, r.error ? 'Something went wrong' : 'Finished'); });
+  hub.on('turn-end', (c, r) => { if (!r.stopped && !r.more) notify(c, r.error ? 'Something went wrong' : 'Finished'); });
   Menu.setApplicationMenu(Menu.buildFromTemplate(menus()));
   const b = hub.store.data.settings.bounds || { width: 1280, height: 860 };
   win = new BrowserWindow({ ...b, minWidth: 720, minHeight: 480, title: 'Uniroof', autoHideMenuBar: true, show: false, ...looks(),
