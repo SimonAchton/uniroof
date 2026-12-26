@@ -46,7 +46,7 @@ async function start() {
   win = new BrowserWindow({ ...b, minWidth: 720, minHeight: 480, title: 'Uniroof', autoHideMenuBar: true, show: false, ...looks(),
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false } });
   dress(win, true); allowed(win, (name, args) => { if (!Object.hasOwn(API, name)) throw new Error('Not allowed.'); return API[name](...args); }); win.once('ready-to-show', () => win.show()); win.on('closed', () => { sign.set([]); far.closeAll(); win = null; app.quit(); }); // also ends what other computers have open here
-  win.webContents.session.setPermissionRequestHandler((_, p, cb) => cb(p === 'clipboard-sanitized-write'));
+  win.webContents.session.setPermissionRequestHandler((_, p, cb) => cb(p === 'clipboard-sanitized-write' || p === 'fullscreen'));
   let stuck = false; win.on('unresponsive', () => { stuck = true; }); win.on('responsive', () => { stuck = false; });
   win.on('close', e => {
     const busy = hub.list().filter(c => c.busy || c.queued); // queued: also what waits to be tried again after the disk was full; the window asks in a card of its own; only a window that hangs cannot
@@ -97,7 +97,7 @@ async function way(p) {
   const { response } = await dialog.showMessageBox(win, o); if (response === 2) throw new Error('Sign-in was cancelled.'); return response ? 'console' : 'claudeai';
 }
 // Files that would run something when opened are shown in their folder instead.
-const RUNS = WIN ? /\.(exe|bat|cmd|com|msi|ps1|vbs|js|jse|wsf|scr|lnk|reg|hta)$/i : /\.(app|command|tool|terminal|scpt|scptd|workflow|action|pkg|mpkg|dmg|inetloc|fileloc|jar|desktop|appimage|run|deb|rpm)$/i;
+const RUNS = WIN ? /\.(exe|bat|cmd|com|msi|ps1|vbs|vbe|js|jse|wsf|wsh|scr|pif|cpl|msc|lnk|url|reg|hta|chm|jar|pyw?)$/i : /\.(app|command|tool|terminal|scpt|scptd|workflow|action|pkg|mpkg|dmg|inetloc|fileloc|jar|desktop|appimage|run|deb|rpm)$/i;
 const runs = f => { if (RUNS.test(f)) return true; if (WIN) return false; const s = fs.statSync(f); return s.isFile() && !!(s.mode & 0o111); };
 const place = owner => hub.chats.find(c => c.id === owner)?.cwd || hub.project(owner).cwd; // panes belong to a chat or a project
 
@@ -107,6 +107,8 @@ const API = {
   webState: o => hub.browser.state(o), webGo: (o, what, url) => { place(o); return hub.browser.go(o, what, url); }, webPlace: (o, b) => { const z = win.webContents.getZoomFactor(); hub.browser.place(o, b && { x: b.x * z, y: b.y * z, width: b.width * z, height: b.height * z }); }, webPicture: o => hub.browser.picture(o), webFile: (o, rel) => hub.browser.openFile(o, files.inside(place(o), rel)),
   dir: (o, rel) => files.dir(place(o), rel), readFile: (o, rel) => files.read(place(o), rel), findFile: (o, q) => files.find(place(o), q), changes: o => files.changes(place(o)), undoChange: (o, rel, state, hunk) => files.undo(place(o), rel, state, hunk, f => shell.trashItem(f)),
   openFile: async (o, rel) => { const f = files.inside(place(o), rel); if (runs(f)) shell.showItemInFolder(f); else { const e = await shell.openPath(f); if (e) throw new Error(e); } }, showFile: (o, rel) => shell.showItemInFolder(files.inside(place(o), rel)),
+  // A link or film in an answer. The words come from an AI, so the real name decides: a link that leads out of the folder, or a program written as "x.exe.", does not get through.
+  openLink: async (o, p, show) => { files.inside(place(o), p); const root = fs.realpathSync.native(place(o)); let f; try { f = fs.realpathSync.native(path.resolve(place(o), p)); } catch { throw new Error(`It is not there: ${p}`); } files.inside(root, f); const rel = path.relative(root, f) || '.'; if (WIN && rel.includes(':')) throw new Error('That is not a file or folder.'); return show ? API.showFile(o, rel) : API.openFile(o, rel); },
   computers: () => hub.computers.state(), computersLook: () => hub.computers.refresh(), computersGoOn: on => hub.computers.goOn(!!on), computersAround: () => hub.computers.around(), computerPair: (to, code) => hub.computers.pair(to, code), computerSet: (id, p) => hub.computers.set(id, p), computerRemove: id => { far.closeAll(id); hub.team.forget(id); return hub.computers.remove(id); }, openChats: (id, chat) => far.chats(id, chat),
   team: () => hub.team.state(), teamAdd: (id, o) => hub.team.add(id, o), teamUse: (id, computer, text) => hub.team.use(id, computer, text), teamDrop: (id, computer) => hub.team.drop(id, computer), teamProjects: computer => hub.team.projects(computer), openScreen: id => far.screen(id), computerStop: (id, job) => hub.computers.stop(id, job),
   hostSet: on => hub.computers.setHost(on), hostCode: () => hub.computers.code(), hostRemove: id => hub.computers.host?.remove(id), hostStop: () => { hub.computers.host?.halt(); }, hostLevel: (id, l) => hub.computers.host?.set(id, l), hostApprove: (id, on) => hub.computers.host?.approve(id, on === true), hostResume: id => hub.computers.host?.resume(id), hostAnswer: (job, yes, always) => hub.computers.allow(job, yes, always),

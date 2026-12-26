@@ -29,6 +29,7 @@ const handle = {
       up(id, { sessionUpdate: 'tool_call_update', toolCallId: 'shot', status: 'completed', content: [{ type: 'content', content: { type: 'image', mimeType: 'image/png', data } }] });
       up(id, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '\n\nHere it is:\n\n![The icon](art/my%20icon.png)\n\n![Not there](gone.png) ![Elsewhere](https://example.com/a.png) ![Shared](//server/share/a.png) ![Shared too](\\\\\\\\server\\\\share\\\\a.png)' } });
     }
+    if (words.includes('show films')) up(id, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '\n\nThe morning:\n\n![Morning run](<Builds/New hall/morning.mp4>)\n\n![Second](Builds/second.webm)\n\n![Never made](Builds/gone.mp4) ![Shared film](//server/share/a.mp4) ![Web film](https://example.com/a.mp4)\n\nSee [the film](<Builds/New hall/morning.mp4>), [the folder](<Builds/New hall>), [line twelve](notes.md:12), [the site](https://example.com), [shared](//server/share/x) and [shared too](file://server/share/x).' } });
     const link = /link (chat:\w+)/.exec(words); if (link) up(id, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `\n\n[The clerk](${link[1]}) waits for your approval, [an old one](chat:gone) does not. See [the site](https://example.com).` } });
     up(id, { sessionUpdate: 'usage_update', used: 52000, size: 200000 });
     return { stopReason: 'end_turn' };

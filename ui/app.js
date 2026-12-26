@@ -31,25 +31,41 @@ const fileUrl = p => S.far ? `uniroof-far://${S.far.key}/?p=${encodeURIComponent
 
 // --- markdown ---------------------------------------------------------------------------------------------------
 // A picture in an answer is shown when it lies on this computer. One from the internet stays a link, so that nothing is fetched by itself.
-const attr = s => String(s || '').replace(/[&"<>]/g, x => `&#${x.charCodeAt(0)};`); const PICTURE = /\.(png|jpe?g|gif|webp)$/i;
-marked.use({ gfm: true, breaks: true, renderer: { image({ href, text }) { return /^(data|blob):/i.test(href) ? `<img src="${attr(href)}" alt="${attr(text)}">` : /^https?:/i.test(href) ? `<a href="${attr(href)}">${attr(text || 'Picture')}</a>` : `<span data-pic="${attr(href)}">${attr(text)}</span>`; } } });
+const attr = s => String(s || '').replace(/[&"<>]/g, x => `&#${x.charCodeAt(0)};`); const PICTURE = /\.(png|jpe?g|gif|webp)$/i, FILM = /\.(mp4|webm)$/i;
+// [name](file or folder) in an answer; what follows a file as its line is left out. A web address is none, and a network one becomes words.
+const local = h => { h = h.replace(/(#L\d[^/]*|(:\d+){1,2})$/i, ''); return /^(file:|[a-z]:[\\/]|(?!#|[a-z][a-z+.-]*:).)/i.test(h) ? h : null; };
+marked.use({ gfm: true, breaks: true, renderer: { link({ href, tokens }) { const p = local(href); return p ? `<a data-file="${attr(p)}">${this.parser.parseInline(tokens)}</a>` : false; }, image({ href, text }) { return /^(data|blob):/i.test(href) ? `<img src="${attr(href)}" alt="${attr(text)}">` : /^https?:/i.test(href) ? `<a href="${attr(href)}">${attr(text || 'Picture')}</a>` : `<span data-pic="${attr(href)}">${attr(text)}</span>`; } } });
 // A path as a chat writes it -> a file on this computer, or null. Never a network address.
-function picPath(p, cwd) {
+function picPath(p, cwd, kind = PICTURE) {
   if (/^file:\/\/(?!\/|[a-z]:)/i.test(p)) return null; if (/^file:/i.test(p)) { p = p.replace(/^file:(\/\/)?/i, ''); if (/^\/[a-z]:/i.test(p)) p = p.slice(1); } try { p = decodeURIComponent(p); } catch { /* as it is */ }
-  const whole = x => (/^[a-z]:[\\/]/i.test(x) || /^\/(?![\\/])/.test(x)) && PICTURE.test(x); if (whole(p)) return p; if (/^[\\/]|^[a-z]+:/i.test(p) || !cwd) return null; p = `${cwd.replace(/[\\/]$/, '')}/${p.replace(/^\.[\\/]/, '')}`; return whole(p) ? p : null;
+  const whole = x => (/^[a-z]:[\\/]/i.test(x) || /^\/(?![\\/])/.test(x)) && kind.test(x); if (whole(p)) return p; if (/^[\\/]|^[a-z]+:/i.test(p) || !cwd) return null; p = `${cwd.replace(/[\\/]$/, '')}/${p.replace(/^\.[\\/]/, '')}`; return whole(p) ? p : null;
 }
 function pic(path, name, cwd) {
   const p = path && picPath(path, cwd); const chip = () => el('span.chip', { title: path || '' }, icon('image'), name || path || 'Picture'); if (!p) return chip();
   const img = el('img.pic', { alt: name || 'Picture', loading: 'lazy', tabIndex: 0, role: 'button', title: 'Show larger', onclick: () => large(img), onkeydown: e => { if (e.key === 'Enter') large(img); } });
-  img.addEventListener('error', () => img.replaceWith(chip())); img.addEventListener('load', () => { const s = $('scroll'); if (s.contains(img) && s.scrollHeight - s.scrollTop - s.clientHeight < img.offsetHeight + 90) toEnd(); }); img.src = fileUrl(p); return img;
+  img.addEventListener('error', () => img.replaceWith(chip())); img.addEventListener('load', () => grown(img)); img.src = fileUrl(p); return img;
+}
+const grown = n => { const s = $('scroll'); if (s.contains(n) && s.scrollHeight - s.scrollTop - s.clientHeight < n.offsetHeight + 90) toEnd(); }; // what came in late pushes the end down
+// A film (mp4, webm) with its player. It loads when it comes near the view, and then only as much as its first picture needs.
+const near = new IntersectionObserver(l => { for (const x of l) if (x.isIntersecting) { near.unobserve(x.target); x.target.src = x.target.dataset.src; } }, { rootMargin: '500px' });
+function film(path, name, at) {
+  const p = picPath(path, at?.cwd, FILM); name ||= path.split(/[\\/]/).pop(); const other = () => S.far || !p ? el('span.chip', { title: path }, icon('file'), name) : fileLink(p, [name], at); if (!p) return other();
+  const v = el('video', { controls: true, preload: 'metadata', 'aria-label': name, 'data-src': fileUrl(p) }); const box = el('span.film', {}, v, el('small', {}, el('span', { title: p }, name), S.far || S.preview ? null : el('button', { onclick: () => call('openLink', at.id, p, true).catch(() => {}) }, 'Show in folder')));
+  v.addEventListener('error', () => { if (!v.readyState) box.replaceWith(other()); }); v.addEventListener('loadedmetadata', () => grown(box)); near.observe(v); return box;
+}
+// Opens on this computer, and only what lies in the folder of the chat; main.cjs looks at that.
+function fileLink(path, kids, at) {
+  const p = !S.far && !S.preview && at && picPath(path, at.cwd, /./); if (!p) return el('span', { title: path }, ...kids); const go = e => { e.preventDefault(); call('openLink', at.id, p).catch(() => {}); };
+  return el('a.filelink', { role: 'link', tabIndex: 0, title: `Open ${p}`, onclick: go, onkeydown: e => { if (e.key === 'Enter') go(e); } }, ...kids);
 }
 function large(img) { const d = sheet(el('dialog.large', { onclick: () => d.close(), 'aria-label': img.alt }, el('img', { src: img.src, alt: img.alt }), iconBtn('x', 'Close', () => d.close()))); }
 // Text of a chat never makes this computer open a file or a network folder: only links the user clicks, and pictures that carry their own data.
 DOMPurify.addHook('afterSanitizeAttributes', n => { if (n.nodeName.toLowerCase() === 'a') return; for (const k of ['src', 'srcset', 'href', 'xlink:href', 'poster', 'background']) if (n.hasAttribute?.(k) && !/^(data|blob):/i.test(n.getAttribute(k).trim())) n.removeAttribute(k); });
-function markdown(text, cwd = (S.preview || chat() || project())?.cwd) {
+function markdown(text, at = S.preview || chat() || project(), live) { // at: the chat or project it belongs to; live: still being written, so drawn again and again
   const box = el('div.msg'); box.innerHTML = DOMPurify.sanitize(marked.parse(text), { FORBID_TAGS: ['style', 'form', 'input', 'button', 'iframe'], FORBID_ATTR: ['style'], ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto|tel|chat):|[^a-z]|[a-z+.-]+(?:[^a-z+.:-]|$))/i });
   for (const a of box.querySelectorAll('a[href^="chat:" i]')) a.replaceWith(chatLink(a));
-  for (const x of box.querySelectorAll('[data-pic]')) x.replaceWith(pic(x.dataset.pic, x.textContent, cwd));
+  for (const x of box.querySelectorAll('[data-pic]')) x.replaceWith(FILM.test(x.dataset.pic) ? (live ? el('span.chip', {}, icon('file'), x.textContent || x.dataset.pic) : film(x.dataset.pic, x.textContent, at)) : pic(x.dataset.pic, x.textContent, at?.cwd));
+  for (const a of box.querySelectorAll('a[data-file]')) a.replaceWith(fileLink(a.dataset.file, [...a.childNodes], at));
   for (const pre of box.querySelectorAll('pre')) {
     const code = pre.querySelector('code') || pre; const lang = (code.className.match(/language-([\w+#-]+)/) || [])[1] || '';
     if (lang && hljs.getLanguage(lang) && code.textContent.length < 50000) code.innerHTML = hljs.highlight(code.textContent, { language: lang }).value;
@@ -202,7 +218,7 @@ function draw(item) {
   const c = S.preview || S.chats.get(item.chatId) || chat(); const inProject = !!S.proj;
   if (item.kind === 'user') return el(`div.msg.user${item.queued ? '.queued' : ''}`, {}, item.files?.length ? el('div.files', {}, item.files.map(f => !f.path || PICTURE.test(f.path) ? pic(f.path, f.name) : el('span.chip', {}, f.name))) : null, userText(item.text), item.queued ? el('small', {}, 'Waiting for the current answer to finish') : item.cancelled ? el('small', {}, 'Not sent') : inProject && c ? el('small', {}, `To ${c.title}`) : null);
   if (item.kind === 'assistant') {
-    const m = markdown(item.text || '', c?.cwd); const r = item.run; const mine = !inProject && !S.preview && chat(); const last = mine && !mine.busy && item.id === lastFinal()?.id;
+    const m = markdown(item.text || '', c, item.live); m.said = item.text; const r = item.run; const mine = !inProject && !S.preview && chat(); const last = mine && !mine.busy && item.id === lastFinal()?.id;
     return el('div.reply', {}, inProject ? speaker(item) : null, m, item.live ? null : el(`div.acts${item.final ? '' : '.float'}`, {}, iconBtn('copy', 'Copy', e => copy(item.text, e.currentTarget)),
       can('chats', 'use') && (S.preview || (item.final && mine)) ? iconBtn('split', 'Branch: continue from here in a new chat', async () => { const h = S.preview; const n = h ? await call('branchEarlier', h, S.items.indexOf(item), item.text) : await call('branch', S.cur, item.id); S.chats.set(n.id, n); if (h) { S.tab = 'chats'; S.earlier = null; } open(n.id); }) : null,
       last && r?.why && can('chats', 'use') ? el('button', { title: 'Asks the same thing again with a stronger model or more thinking', onclick: () => call('again', S.cur) }, icon('circle-arrow-up'), 'Try a stronger model') : null, r && item.final ? el('span', {}, [r.name || NAMES[r.provider], r.effort && `${r.effort} thinking`, r.why].filter(Boolean).join(' · ')) : null));
@@ -271,7 +287,11 @@ function typing() {
 }
 const atEnd = () => { const s = $('scroll'); return s.scrollHeight - s.scrollTop - s.clientHeight < 80; };
 const toEnd = () => { const s = $('scroll'); s.scrollTop = s.scrollHeight; };
-function redraw(item) { const old = nodes.get(item.id); if (!old) return; const n = draw(item); if (old.open) n.open = true; old.replaceWith(n); nodes.set(item.id, n); if (old.inGroup) { const g = n.inGroup = old.inGroup; g.steps[g.steps.findIndex(s => s.id === item.id)] = item; stepsLabel(g); } }
+function redraw(item) {
+  const old = nodes.get(item.id); if (!old) return; const n = draw(item); const [had, has] = [old, n].map(x => x.querySelector(':scope > .acts')); const said = x => x.querySelector('.msg').said;
+  if (had && has && [...old.querySelectorAll('.film video')].some(v => v.currentTime) && said(old) === said(n)) return had.replaceWith(has); // a film that was started plays on
+  if (old.open) n.open = true; old.replaceWith(n); nodes.set(item.id, n); if (old.inGroup) { const g = n.inGroup = old.inGroup; g.steps[g.steps.findIndex(s => s.id === item.id)] = item; stepsLabel(g); }
+}
 function upsert(item) {
   const stick = atEnd(); $('log').querySelector('.hello')?.remove(); const n = S.items.findIndex(i => i.id === item.id);
   if (n >= 0 && item.moved && S.items[n].queued) { S.items.splice(n, 1); nodes.get(item.id)?.remove(); nodes.delete(item.id); S.items.push(item); place(item); }

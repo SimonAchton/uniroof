@@ -1,7 +1,7 @@
 'use strict';
 // This computer's chats, used from another of the user's computers. Everything the other side may do is listed here by name; nothing else is reachable.
 const fs = require('node:fs'); const path = require('node:path'); const { fold } = require('./platform.cjs'); const { reach } = require('./computer.cjs'); const { far, uid, NAMES } = require('./hub.cjs'); const { DIR: BRIEF } = require('./brief.cjs'); const { fine } = require('./team.cjs'); const { reserved, note } = require('./approvals.cjs');
-const IMAGE = /\.(png|jpe?g|gif|webp)$/i; const SAFE = ['ask', 'plan']; const EVENTS = ['chat', 'removed', 'project', 'project-removed', 'groups', 'item', 'delta', 'usage', 'models', 'agents', 'term', 'term-end', 'board'];
+const IMAGE = /\.(png|jpe?g|gif|webp|mp4|webm)$/i; const SAFE = ['ask', 'plan']; const EVENTS = ['chat', 'removed', 'project', 'project-removed', 'groups', 'item', 'delta', 'usage', 'models', 'agents', 'term', 'term-end', 'board'];
 const inside = (f, dir) => { const in_ = (a, b) => { const r = path.relative(a, b); return !r || !r.startsWith('..') && !path.isAbsolute(r); }; try { return in_(dir, f) && in_(fs.realpathSync.native(dir), fs.realpathSync.native(f)); } catch { return false; } }; // the names are compared first, so that a made-up network path is never looked up
 const only = (o, keys) => Object.fromEntries(Object.entries(o || {}).filter(([k]) => keys.includes(k)));
 const project = ({ accounts, team, joined, ...p }) => p; const agent = ({ command, install, ...a }) => a; // which sign-ins and programs are used here stays here

@@ -311,7 +311,9 @@ class Host {
         if (n !== s.size || !unchanged(fd, s)) return r.destroy(); r.addTrailers({ 'x-sha256': h.digest('hex') }); return r.end();
       }
       r.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': s.size - from, 'x-from': from, 'x-as': as }); return from === s.size ? r.end() : fs.createReadStream(f, { start: from, end: s.size - 1 }).on('error', () => r.destroy()).pipe(r); } finally { if (sums) fs.closeSync(fd); } }
-    if (q.method === 'GET' && u.pathname === '/media') { can('chats', 'read'); const f = this.hooks.media?.(may, u.searchParams.get('path')); if (!f || !fs.existsSync(f)) throw fail(404, 'There is no such picture.'); r.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': fs.statSync(f).size }); return fs.createReadStream(f).on('error', () => r.destroy()).pipe(r); }
+    if (q.method === 'GET' && u.pathname === '/media') { can('chats', 'read'); const f = this.hooks.media?.(may, u.searchParams.get('path')); if (!f || !fs.existsSync(f)) throw fail(404, 'There is no such picture.');
+      if (u.searchParams.has('from')) { const { size } = fs.statSync(f); const from = Math.floor(Number(u.searchParams.get('from'))), n = Math.min(Math.floor(Number(u.searchParams.get('most'))), size - from, 8e6); if (!(from >= 0 && n > 0)) throw fail(416, 'The film has no such part.'); r.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': n, 'x-size': size }); return fs.createReadStream(f, { start: from, end: from + n - 1 }).on('error', () => r.destroy()).pipe(r); }
+      r.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': fs.statSync(f).size }); return fs.createReadStream(f).on('error', () => r.destroy()).pipe(r); }
     throw fail(404, 'That is not something this version can do.');
   }
   // A file that may come in pieces: when the line breaks, what arrived stays an hour for the rest. It gets its place only when it is whole.
