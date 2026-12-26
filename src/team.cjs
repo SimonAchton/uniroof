@@ -83,9 +83,11 @@ class Team {
   }
   async joinAll(k, again) { for (const p of this.hub.projects) for (const x of p.team?.places || []) if (x.id === k.id && (again || !k.with.has(p.id))) await this.join(k, p, x).catch(e => { k.bad.set(p.id, e.message); this.tell(); }); }
   async join(k, p, x) {
-    const r = await this.call(k, 'joinProject', { id: x.project, name: p.name, folder: x.folder, own: !!x.own, key: p.id }); k.bad.delete(p.id); k.with.set(p.id, { project: r.id, chats: new Map(r.chats.map(c => [c.id, c])) });
+    const r = await this.call(k, 'joinProject', { id: x.project, name: p.name, folder: x.folder, own: !!x.own, key: p.id, peers: this.hub.peersFor(p, x.id) }); this.hub.peersFromAway(p, x.id, r.peers); k.bad.delete(p.id); k.with.set(p.id, { project: r.id, chats: new Map(r.chats.map(c => [c.id, c])) });
     const now = this.places(p.id).find(y => y.id === x.id); if (now && (now.project !== r.id || !now.own && r.place && now.folder !== r.place)) { now.project = r.id; if (!now.own && r.place) x.folder = now.folder = r.place; this.save(); } this.tell(); this.crashed(k, p, r.id).catch(e => { if (e.code !== 'lost' && !/not possible from another computer/.test(e.message)) console.error(e.message); }); // an older one does not know this
   }
+  // The user changed the limit on messages: the computers that are there now hear of it at once, the others when they connect.
+  limit(pid) { const p = this.hub.project(pid); for (const x of this.places(pid)) { const k = this.to.get(x.id); if (k?.hello && k.with.has(pid)) this.join(k, p, x).catch(e => console.error(e.message)); } }
   // Chats of the project that were cut off there by a crash are named to the manager here.
   async crashed(k, p, project) { const w = this.hub.crash; if (!w?.on) return; const r = await this.call(k, 'stopped', { project }); const done = r && await w.heard(this.name(k.id), short(k.id), p.id, r); if (done) await this.call(k, 'stopped', { project, key: r.key, done }); }
   async ready(p, x) { const k = this.conn(x.id); await this.reach(k); await k.opening; if (!k.with.has(p.id)) await this.join(k, p, x); return k; }
@@ -135,7 +137,7 @@ class Team {
     if (once && this.jobs().filter(j => j.chat === chat.id && j.once).length >= 5) throw new Error('You already have 5 helpers working on other computers. End your turn and continue when one reports back.');
     const roots = x.own ? [] : files.map(f => { const full = this.computers.mine(chat, f); const rel = slash(path.relative(p.cwd, full)); if (rel.startsWith('..') || path.isAbsolute(rel)) throw new Error(`${f} is not in the folder of the project, so it cannot be kept in step. Use computer_send for it.`); if (!fs.existsSync(full)) throw new Error(`There is no ${f}.`); if (skipped(rel)) throw new Error(`${f} belongs to this computer only (settings, Git or files that are made again on each one), so it is not copied.`); return rel; });
     if (x.own && files.length) throw new Error(`${name} has its own copy of the project's files, so none are copied. Share them the way this project does, for example through Git, and leave out files.`);
-    await this.ready(p, x); this.hub.guard(depth); const t = to?.title || String(title).replace(/\s+/g, ' ').trim().slice(0, 60);
+    await this.ready(p, x); this.hub.guard(depth, chat); const t = to?.title || String(title).replace(/\s+/g, ' ').trim().slice(0, 60);
     const id = uid(); const job = this.s.jobs[id] = { id, chat: chat.id, project: p.id, computer: x.id, far: to?.there || null, title: t, text, ai: ai && ai !== 'any' ? ai : null, mode: chat.mode, files: roots, reply, once: !!once, depth, at: Date.now(), state: 'copying' };
     job.sent = this.hub.put(chat.id, { kind: 'sent', text, toId: to?.id || null, toTitle: `${t} on ${name}`, toProvider: to?.provider || null, helper: !!once }).id; this.save(); this.tell();
     const run = this.run(job); const r = await Promise.race([run, new Promise(ok => setTimeout(ok, 25000, 'slow'))]); const after = reply ? ' Its answer will arrive here as a new message. End your turn when you have nothing else to do.' : '';
@@ -148,7 +150,7 @@ class Team {
     try {
       if (!p || !x) { this.close(job); return { error: 'That computer is no longer part of this project.' }; } const k = await this.ready(p, x); const c = this.hub.chats.find(c => c.id === job.chat);
       if (job.state === 'copying') { const r = x.own ? null : await this.push(p, x, job.files); job.note = r ? this.told(x, r) : ''; if (!this.s.jobs[job.id]) return { error: 'It was stopped.' }; job.state = 'handing over'; this.save(); this.tell(); }
-      const r = await this.call(k, 'assign', { project: k.with.get(p.id)?.project, chat: job.far, item: job.id, title: job.title, text: job.text, ai: job.ai, mode: job.mode, from: c?.title || 'Project manager', reply: job.reply, once: job.once, blocks: (p.blocks || []).filter(b => b.kind === 'command' || !path.isAbsolute(b.place)) });
+      const r = await this.call(k, 'assign', { project: k.with.get(p.id)?.project, chat: job.far, item: job.id, title: job.title, text: job.text, ai: job.ai, mode: job.mode, from: c?.title || 'Project manager', reply: job.reply, once: job.once, peers: this.hub.peersFor(p, x.id), blocks: (p.blocks || []).filter(b => b.kind === 'command' || !path.isAbsolute(b.place)) });
       if (!this.s.jobs[job.id]) return { note: job.note }; job.far = r.id; job.state = 'working'; job.text = ''; this.save(); k.with.get(p.id)?.chats.set(r.id, r); if (c) this.hub.put(c.id, { id: job.sent, toId: `${r.id}@${short(x.id)}`, toProvider: r.provider }); this.tell(); const note = job.note; if (!job.reply) this.close(job); return { note };
     } catch (e) {
       if (e.code === 'slow') this.to.get(job.computer)?.pipe?.close(); // connects again and goes on from there
@@ -163,7 +165,7 @@ class Team {
   close(j) { delete this.s.jobs[j.id]; this.save(); this.tell(); }
   say(j, text, files) { const to = this.hub.chats.some(c => c.id === j.chat) ? j.chat : this.hub.members(j.project).find(c => c.role === 'manager')?.id; if (to) this.hub.arrive(to, { title: `${j.title} on ${this.name(j.computer)}`, text, depth: j.depth + 1, from: j.far && `${j.far}@${short(j.computer)}`, provider: this.to.get(j.computer)?.with.get(j.project)?.chats.get(j.far)?.provider, files }); }
   async result(j, o) {
-    if (j.ending) return; Object.defineProperty(j, 'ending', { value: true, configurable: true }); const x = this.places(j.project).find(x => x.id === j.computer); const p = this.hub.projects.find(p => p.id === j.project); let more = '';
+    if (j.ending) return; Object.defineProperty(j, 'ending', { value: true, configurable: true }); const x = this.places(j.project).find(x => x.id === j.computer); const p = this.hub.projects.find(p => p.id === j.project); let more = ''; if (p) this.hub.peersFromAway(p, j.computer, o.peers);
     if (p && x && !x.own) try { await this.pull(p, x); more = this.news(p, x); } catch (e) { if (broken(e)) { delete j.ending; const t = setTimeout(() => { if (this.s.jobs[j.id]) this.result(j, o); }, 15000); t.unref?.(); return; } more = `The files changed there could not be brought here: ${e.message}`; }
     if (!this.s.jobs[j.id]) return; this.close(j); const say = { done: o.text || '(No text answer.)', failed: `(This chat could not answer: ${o.text})`, stopped: '(It was stopped there before it finished.)', missing: '(The chat was deleted there before it finished.)', lost: '(Uniroof was closed there before it finished. Send it a message to go on.)' }[o.state];
     this.say(j, [say, more].filter(Boolean).join('\n\n'));

@@ -161,6 +161,7 @@ const API = {
   createProject: o => hub.createProject({ name: o.name, cwd: o.cwd || folder() }), updateProject: (id, p) => hub.updateProject(id, p), addBrief: async id => { const p = hub.project(id); await brief.add(p.cwd, p.name); hub.updateProject(id, { brief: true }); ticks(p); return brief.state(p.cwd); }, brief: id => { const p = hub.project(id); return p.brief ? brief.state(p.cwd) : null; }, removeProject: id => hub.removeProject(id), setManager: (id, on) => hub.setManager(id, on, mode()),
   board: async id => { const p = hub.project(id); if (!p.brief) return null; ticks(p); return brief.board(p.cwd, p.ticks); },
   boardEdit: (id, e) => { const p = hub.project(id); if (!p.brief) throw new Error('This project has no brief.'); brief.edit(p.cwd, e); ticks(p); hub.saveProject(p); },
+  setPeerMax: (id, n) => { const p = hub.setPeerMax(id, n); hub.team.limit(id); return p; }, // only from the window here: no chat and no other computer has this
   setBlocks: (id, list) => { hub.setBlocks(id, list); return hub.project(id).blocks; }, blockBack: (id, item) => hub.keeper.back(id, item, f => shell.trashItem(f)), blockKeep: (id, item) => hub.keeper.keep(id, item),
   boardShare: async (id, on) => { const p = hub.project(id); await brief.keepOut(p.cwd, !on); return brief.shared(p.cwd); },
   // A cheap model reads the project once and writes its map; every later chat saves that search.

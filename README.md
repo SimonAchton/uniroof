@@ -56,6 +56,8 @@ It shows a code. On the computer you work from, open Usage, Computers, press Pai
 
 One project can also run on several computers. Open the project's menu, Computers…, add the paired one and write what each is for, such as "3D models" here and "animation" there. The project manager starts chats on the computer that fits. The files a task needs are copied there, and changed files come back.
 
+Chats that work together may send each other 60 messages before they wait for you. For a project that should go on longer, open its menu, Messages without you…, and set another number. It holds for that project only, and for its chats on all its computers together. Chats cannot change it.
+
 To have an agent on the other computer set it up and test it with you, give it [docs/SECOND_COMPUTER.md](docs/SECOND_COMPUTER.md).
 
 On the computer that is used, you choose for each paired computer what it may do there:

@@ -63,6 +63,11 @@ async function sendToProject(text, files) {
   finally { if (!name) S.finding--; if (S.proj === pid) { typing(); toEnd(); } }
 }
 
+// How many messages the chats may send each other before they wait for the user.
+const peerMax = p => p.peerMax || p.peerHome || 60;
+function peerMenu(p) {
+  dialogBox('Messages without you', `How many messages the chats of "${p.name}" may send each other, answers included, before they wait for a message from you. Each one uses up your plan. The usual limit is 60; leave it empty to go back to it.`, String(peerMax(p)), 'Save', v => call('setPeerMax', p.id, v ? Number(v) : null).catch(() => {}));
+}
 function projectMenu(e, p) {
   e.preventDefault(); const at = e.currentTarget; if (!can('chats', 'use')) return; const all = can('chats', 'full');
   menu(at, [
@@ -70,6 +75,7 @@ function projectMenu(e, p) {
     { name: 'Overview', note: p.brief ? 'Goal, milestones, to-dos, rules, blocks' : 'Keep track of it, and set blocks', run: () => S.proj === p.id ? setBoard(true) : (S.board = p.id, openProject(p.id)) },
     all && !S.far ? { name: 'Computers…', note: teamOf(p.id).length ? `This one and ${teamOf(p.id).map(x => x.name).join(', ')}` : 'Work on it with more than one', run: () => teamCard(p) } : null, all ? { name: 'Access…', note: projectMode(p).name, run: () => projectModeMenu(at, p) } : null,
     { name: 'Rename', run: () => dialogBox('Rename project', '', p.name, 'Rename', v => v && call('updateProject', p.id, { name: v })) }, { name: p.pinned ? 'Unpin' : 'Pin to top', run: () => call('updateProject', p.id, { pinned: !p.pinned }) }, all ? { name: 'Folders…', note: folderNote(p), run: () => folderMenu(at, p, true) } : null,
+    all && !S.far ? { name: 'Messages without you…', note: `Up to ${peerMax(p)} between its chats${p.peerMax || !p.peerHome ? '' : ', set at your other computer'}`, run: () => peerMenu(p) } : null,
     ...['claude', 'gpt'].filter(many).map(ai => { const pin = accs(ai).find(a => a.id === p.accounts?.[ai])?.id; const set = id => call('updateProject', p.id, { accounts: { ...p.accounts, [ai]: id } });
       return { name: `${NAMES[ai]} account`, note: pin ? accName(ai, pin) : 'Same as everywhere', run: () => menu(at, [{ head: `${NAMES[ai]} account for this project` }, { name: 'Same as everywhere', on: !pin, run: () => set(null) }, ...accs(ai).map(a => ({ name: accName(ai, a.id), on: a.id === pin, run: () => set(a.id) }))]) }; }),
     !all ? null : { name: 'Remove project…', bad: true, run: () => dialogBox(`Remove "${p.name}"?`, 'Its chats are kept and move back to the ordinary list. Files are not touched.', null, 'Remove project', () => call('removeProject', p.id)) },

@@ -73,7 +73,7 @@ function appTools(hub, me, wrap) {
       if (x.title !== undefined) { o.title = clean(x.title); if (!o.title) throw new Error('A chat needs a name.'); } for (const k of ['pinned', 'archived']) if (x[k] !== undefined) o[k] = x[k]; if (o.archived && hub.state(c.id).busy && c !== me) throw new Error(`${name} is still working. Stop it first, or archive it later.`);
       let mode = c.mode; if (x.project !== undefined) {
         const p = none(x.project) ? null : project(x.project); if ((p?.id || null) !== (c.projectId || null)) {
-          o.projectId = p?.id || null; const was = c.projectId && hub.project(c.projectId); if (was?.blocks?.length) P.ask.push(`Take ${name} out of "${was.name}", so that the blocks you set there no longer hold for it`);
+          o.projectId = p?.id || null; const was = c.projectId && hub.project(c.projectId); if (p && hub.peerMax(p) > hub.peerMax(was)) P.ask.push(`Move ${name} into "${p.name}", where chats may send each other ${hub.peerMax(p)} messages without you`); if (was?.blocks?.length) P.ask.push(`Take ${name} out of "${was.name}", so that the blocks you set there no longer hold for it`);
           if (p?.mode) mode = p.mode; const wider = p?.dirs?.filter(d => ![c.cwd, ...hub.dirs(c)].some(y => under(d, y))) || []; if (p && strange(p) && ![c.cwd, ...hub.dirs(c)].some(y => under(p.cwd, y))) P.ask.push(`Let ${name} work in the project "${p.name}" (${p.cwd})`); if (wider.length) P.ask.push(`Give ${name} access to ${wider.join(', ')}, as the project "${p.name}" has it`); if (c.role === 'manager') P.steps.push([`${name} is no longer the manager there`, () => { hub.setRole(c, null); }]);
         }
       }
