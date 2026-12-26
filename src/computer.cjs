@@ -147,9 +147,11 @@ class Worker {
   // may: asks somebody at this computer first; the time starts when they have said yes.
   run({ command, folder, seconds, key }, by = '', may) {
     const name = this.keyed(by, key); if (name && this.entry(name)) return { ...this.job(this.which({ key }, by)), again: true };
-    if (typeof command !== 'string' || !command.trim()) throw fail(400, 'No command was given.'); if (this.running().length >= 12) throw fail(429, 'Twelve commands are already running there.');
-    const cwd = this.inside(folder); fs.mkdirSync(cwd, { recursive: true }); const limit = Math.min(Math.max(Number(seconds) || 120, 1), 4 * 3600); const id = `j${++this.seq}-${this.boot}`;
-    if (name) try { this.took(name, id); } catch (e) { e.message = 'It was not started. ' + e.message; throw e; } const j = { id, command, folder: cwd, by, started: Date.now(), state: 'running', waiting: !!may, out: '', cpu: [], gpu: [], memory: 0 }; this.jobs.set(j.id, j); j.done = new Promise(r => { j.finish = r; }); let t;
+    if (typeof command !== 'string' || !command.trim()) throw fail(400, 'No command was given.');
+    const cwd = this.inside(folder); fs.mkdirSync(cwd, { recursive: true }); const limit = Math.min(Math.max(Number(seconds) || 120, 1), 4 * 3600);
+    // Twelve places, and four more only for what its own time limit ends within a minute, so that a short look gets through while the others wait in a line.
+    const quick = !may && limit <= 60; const busy = [...this.jobs.values()].filter(j => j.state === 'running'); if (busy.length >= 16 || !quick && busy.filter(j => !j.quick).length >= 12) throw fail(429, quick ? 'Sixteen commands are already running there.' : 'Twelve commands are already running there. Four more places are kept for short ones that may take 60 seconds at most.'); const id = `j${++this.seq}-${this.boot}`;
+    if (name) try { this.took(name, id); } catch (e) { e.message = 'It was not started. ' + e.message; throw e; } const j = { id, command, folder: cwd, by, started: Date.now(), state: 'running', quick, waiting: !!may, out: '', cpu: [], gpu: [], memory: 0 }; this.jobs.set(j.id, j); j.done = new Promise(r => { j.finish = r; }); let t;
     const end = j.end = (state, exit) => { if (j.state !== 'running') return; j.state = state; j.waiting = false; j.exit = exit; j.ended = Date.now(); clearTimeout(t); j.finish(); this.changed(); for (const k of [...this.jobs.keys()].slice(0, -60)) if (this.jobs.get(k).state !== 'running') this.jobs.delete(k); };
     const begin = () => {
     if (j.state !== 'running') return; j.waiting = false; j.started = Date.now(); const p = j.p = WIN ? spawn(POWERSHELL, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', `[Console]::OutputEncoding=[Text.Encoding]::UTF8; $ProgressPreference='SilentlyContinue'\n${command}\nif ($null -ne $LASTEXITCODE) { exit $LASTEXITCODE }`], { cwd, env: cleanEnv(), windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
@@ -249,8 +251,11 @@ class Host {
   cut(id) { this.hooks.end?.(id); for (const j of this.worker.running()) if (j.by === id) this.worker.stop(j.id); for (const v of [...this.views]) if (v.guest === id) v.pipe.close(); for (const s of this.sockets || []) if (s.guest === id) s.destroy(); }
   remove(id) { this.guests = this.guests.filter(g => g.id !== id); this.paused.delete(id); this.save(); this.cut(id); this.told({ type: 'guests' }); }
   // A changed level counts at once: what is open is closed, and comes back with the new one. Commands go on unless they are no longer allowed.
-  set(id, l) { const g = this.guests.find(g => g.id === id); if (!g) return; const was = level(g.may); g.may = level(l); this.save(); if (!reach(g.may, 'chats', was.chats)) this.hooks.end?.(id); for (const s of this.sockets || []) if (s.guest === id && s.copying) s.destroy(); if (was.run !== 'off' && g.may.run === 'off') for (const j of this.worker.running()) if (j.by === id) this.worker.stop(j.id); for (const v of [...this.views]) if (v.guest === id) v.pipe.close(); this.told({ type: 'guests' }); }
+  set(id, l) { const g = this.guests.find(g => g.id === id); if (!g) return; const was = level(g.may); g.may = level(l); if (g.may.chats !== 'full') delete g.approve; this.save(); if (!reach(g.may, 'chats', was.chats)) this.hooks.end?.(id); for (const s of this.sockets || []) if (s.guest === id && s.copying) s.destroy(); if (was.run !== 'off' && g.may.run === 'off') for (const j of this.worker.running()) if (j.by === id) this.worker.stop(j.id); for (const v of [...this.views]) if (v.guest === id) v.pipe.close(); this.told({ type: 'guests' }); }
   // Stop: everything others do here ends, and nobody comes back until the user says so (or starts Uniroof again).
+  // Whether the project managers on that computer may answer approvals here. Only the window of this computer sets it; it is no part of a level, and gone as soon as its chats may do less than everything.
+  approve(id, on) { const g = this.guests.find(g => g.id === id); if (!g) return; if (on && level(g.may).chats !== 'full') throw fail(403, 'First let its chats do everything here.'); if (on) g.approve = true; else delete g.approve; this.save(); this.told({ type: 'guests' }); }
+  approves(id) { const g = this.guests.find(g => g.id === id); return !!g && g.approve === true && !this.paused.has(id) && level(g.may).chats === 'full'; }
   halt() { const l = this.guests.map(g => g.id); for (const id of l) this.paused.add(id); this.worker.stopAll(); for (const id of l) this.cut(id); this.told({ type: 'guests' }); return l; }
   // Single pictures of the screen count as looking for ten seconds, so that the sign and Stop are there.
   peek(g) { let v = [...this.views].find(v => v.peek && v.guest === g.id); if (!v) { v = { guest: g.id, name: g.name, kind: 'screen', peek: true, pipe: { close: () => { clearTimeout(v.t); this.views.delete(v); this.told({ type: 'views' }); } } }; this.views.add(v); this.told({ type: 'views' }); } clearTimeout(v.t); v.t = setTimeout(v.pipe.close, 10000); v.t.unref?.(); }
@@ -420,7 +425,7 @@ function find(ms = 1500) { // computers that answer on the home network
     setTimeout(() => { s.close(); done([...got.values()]); }, ms);
   });
 }
-module.exports = { LEVELS, RANGE, MACKEYS, HANDS, MacHands, level, reach, Pipe, macFree, macGpu, Host, Remote, Worker, identity, find, addresses, PORT, T, broken, fail, whole, breaks };
+module.exports = { LEVELS, RANGE, visible, MACKEYS, HANDS, MacHands, level, reach, Pipe, macFree, macGpu, Host, Remote, Worker, identity, find, addresses, PORT, T, broken, fail, whole, breaks };
 
 // --- alone, on a computer without Uniroof --------------------------------------------------------------------------
 if (require.main === module) (async () => {

@@ -45,7 +45,7 @@ function mapItem(it) {
     case 'commandExecution': { const c = plain(it.command); const one = c.replace(/\s+/g, ' '); return { kind: 'tool', title: one.length > 90 ? one.slice(0, 90) + '…' : one, detail: cap(c), output: cap(it.aggregatedOutput), status }; }
     case 'collabAgentToolCall': return it.tool !== 'spawnAgent' ? null : { kind: 'tool', title: `Helper: ${(it.prompt || '').replace(/\s+/g, ' ').slice(0, 80)}${it.model ? ` (${model(it.model)}${it.reasoningEffort ? ', ' + it.reasoningEffort : ''})` : ''}`, detail: cap(it.prompt), status };
     case 'subAgentActivity': return it.kind !== 'started' ? null : { kind: 'tool', title: `Helper started${it.agentPath ? ': ' + it.agentPath.split('/').pop().replace(/_/g, ' ') : ''}${it.model ? ` (${model(it.model)}${it.reasoningEffort ? ', ' + it.reasoningEffort : ''})` : ''}`, status: 'done' };
-    case 'fileChange': return { kind: 'tool', title: 'Changed ' + it.changes.map(c => path.basename(c.path)).join(', '), detail: cap(it.changes.map(c => `${c.path}\n${c.diff}`).join('\n\n')), status };
+    case 'fileChange': return { kind: 'tool', title: 'Changed ' + it.changes.map(c => path.basename(c.path)).join(', '), detail: cap(it.changes.map(c => `${c.path}\n${c.diff}`).join('\n\n')), paths: it.changes.map(c => c.path), status };
     case 'mcpToolCall':
       if (it.server === 'uniroof') {
         if (SENDS.includes(it.tool) && status !== 'failed') return null; // shown as its own "sent" card
@@ -142,13 +142,13 @@ class Codex {
     switch (m.method) {
       case 'currentTime/read': return { currentTimeAt: Math.floor(Date.now() / 1000) };
       case 'item/commandExecution/requestApproval':
-        return decide({ title: p.networkApprovalContext ? `GPT wants to connect to ${p.networkApprovalContext.host}` : 'GPT wants to run a command', reason: p.reason, detail: cap(plain(p.command || ''), 6000) });
+        return decide({ title: p.networkApprovalContext ? `GPT wants to connect to ${p.networkApprovalContext.host}` : 'GPT wants to run a command', reason: p.reason, detail: cap(plain(p.command || '')), cut: plain(p.command || '').length > 20000, tool: 'command', does: 'command', folder: p.cwd || t && this.hub.chat(t.chatId).cwd, wider: !!(p.networkApprovalContext || p.additionalPermissions) });
       case 'item/fileChange/requestApproval': {
         const it = t && this.hub.items(t.chatId).find(i => i.id === p.itemId);
-        return decide({ title: 'GPT wants to change files', reason: p.reason, detail: cap(it?.detail || p.grantRoot || '', 6000) });
+        return decide({ title: 'GPT wants to change files', reason: p.reason, detail: it?.detail || p.grantRoot || '', cut: /\n… \(shortened\)$/.test(it?.detail || ''), tool: 'file change', does: 'files', paths: it?.paths, folder: t && this.hub.chat(t.chatId).cwd, wider: !!p.grantRoot });
       }
       case 'item/permissions/requestApproval': {
-        const r = await ask({ ask: 'permission', title: 'GPT asks for more access', reason: p.reason, detail: JSON.stringify(p.permissions, null, 2), always: true });
+        const r = await ask({ ask: 'permission', title: 'GPT asks for more access', wider: true, reason: p.reason, detail: JSON.stringify(p.permissions, null, 2), always: true });
         const ok = r?.decision === 'allow' || r?.decision === 'always';
         return { permissions: ok ? p.permissions : {}, scope: r?.decision === 'always' ? 'session' : 'turn' };
       }

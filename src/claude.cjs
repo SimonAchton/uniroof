@@ -28,6 +28,10 @@ function detail(name, i = {}) {
   return JSON.stringify(i, null, 2);
 }
 
+// What a question is about, for whoever answers it without sitting here (approvals.cjs).
+const DOES = { Bash: 'command', PowerShell: 'command', Edit: 'files', MultiEdit: 'files', Write: 'files', NotebookEdit: 'files', Read: 'files', Glob: 'files', Grep: 'files', WebFetch: 'web', WebSearch: 'web' };
+const about = (chat, name, i = {}, o = {}) => ({ tool: name, folder: chat.cwd, does: DOES[name], ...(DOES[name] === 'files' ? { paths: [i.file_path || i.notebook_path || i.path || chat.cwd] } : {}), ...(i.dangerouslyDisableSandbox ? { wider: true } : {}) });
+
 // Helper agents Claude can start by itself, one per size of task.
 const HELPERS = {
   'quick-helper': { description: 'Lookups, searches, listing, simple edits and other small well-defined tasks. Cheapest and fastest.', model: 'haiku', effort: 'low', prompt: 'Do exactly the task you are given, briefly. Report the result and where you found it.' },
@@ -149,11 +153,11 @@ class Claude {
       if (input.plan) this.hub.put(chat.id, { kind: 'assistant', text: input.plan }); return { behavior: 'deny', message: 'The plan is now shown to the user, who decides whether to go ahead. Do not repeat it. End your turn with one short sentence.' };
     }
     const session = (o.suggestions || []).map(s => ({ ...s, destination: 'session' }));
-    const a = await this.hub.ask(chat.id, { ask: 'permission', title: o.title || `Claude wants to use ${o.displayName || name}`, reason: o.decisionReason,
-      detail: cap(detail(name, input), 6000), always: session.length > 0 && !o.suppressAlwaysAllowRule });
+    const text = detail(name, input); const a = await this.hub.ask(chat.id, { ask: 'permission', ...about(chat, name, input), title: o.title || `Claude wants to use ${o.displayName || name}`, reason: o.decisionReason,
+      detail: cap(text), cut: text.length > 20000, always: session.length > 0 && !o.suppressAlwaysAllowRule });
     if (a?.decision === 'allow') return { behavior: 'allow', updatedInput: input };
     if (a?.decision === 'always') return { behavior: 'allow', updatedInput: input, updatedPermissions: session };
-    return { behavior: 'deny', message: 'The user declined this action.' };
+    return { behavior: 'deny', message: a?.by ? `Declined by the project manager chat "${a.by.title}" on ${a.by.computer}, not by the user. Its reason: ${a.reason}` : 'The user declined this action.' };
   }
 
   async turn(chat, job) {

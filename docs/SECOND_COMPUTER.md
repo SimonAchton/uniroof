@@ -33,6 +33,7 @@ Before you change anything, run the checks that need no window. Each one says at
 node test/logic.cjs
 node test/app.cjs
 node test/team.cjs
+node test/approve.cjs
 node test/computers.cjs
 node test/levels.cjs
 ```

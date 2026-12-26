@@ -231,7 +231,7 @@ function todoView(item, label) {
 function drawPermission(item, c) {
   const go = decision => call('settle', item.chatId || S.cur, item.id, { decision });
   const mayYes = can('chats', 'full') && !(item.local && S.far); // changes to the app itself: only at that computer
-  if (item.state !== 'open') return el('p.note', {}, `${item.title}: ${{ allow: 'allowed', always: 'allowed for this chat' }[item.answer?.decision] || 'declined'}`);
+  if (item.state !== 'open') return el('p.note', {}, `${item.title}: ${{ allow: 'allowed', always: 'allowed for this chat' }[item.answer?.decision] || 'declined'}${item.answer?.by ? ` by the project manager "${item.answer.by.title}" on ${item.answer.by.computer}${item.answer.reason ? `: ${item.answer.reason}` : ''}` : ''}`);
   return el(`div.card.${who(c)}`, {}, S.proj ? speaker(item) : null, el('h3', {}, S.proj ? null : el('i'), item.title), item.reason ? el('p', {}, item.reason) : null, item.detail ? el('pre', {}, item.detail) : null, mayYes ? null : el('p.soft', {}, `This can only be allowed on ${S.far.name}.`),
     !mayYes ? can('chats', 'use') ? el('div.go', {}, el('button.btn', { onclick: () => go('deny') }, 'Decline')) : null : el('div.go', {}, el('button.btn.main', { onclick: () => go('allow') }, 'Allow once'), item.always ? el('button.btn', { onclick: () => go('always') }, 'Allow in this chat') : null, el('button.btn', { onclick: () => go('deny') }, 'Decline')));
 }

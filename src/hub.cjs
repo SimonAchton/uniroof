@@ -256,7 +256,8 @@ class Hub extends EventEmitter {
       this.changed(c, true); this.emit('attention', c); // a chat that needs an answer moves up the list, like one that finished
     });
   }
-  settle(id, askId, answer) { this.state(id).asks.get(askId)?.settle(answer); }
+  settle(id, askId, answer) { const a = this.state(id).asks.get(askId); a?.settle(answer); return !!a; } // the first answer counts; false: it was too late
+  asking(id) { const s = this.state(id); return this.items(id).filter(i => i.kind === 'ask' && s.asks.has(i.id)); }
 
   // --- chats kept in the other apps -------------------------------------------------------------------------
   replaceItems(id, items) { for (const i of items) { i.id ||= uid(); i.at ||= Date.now(); } this.state(id).items = [...items]; this.store.write(id, items); }

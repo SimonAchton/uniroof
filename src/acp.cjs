@@ -86,7 +86,7 @@ class Acp {
     if (stop?.note) { this.hub.put(chat.id, { kind: 'tool', title: 'Blocked: ' + (step.title || own.title || 'a step'), detail: cap(JSON.stringify(raw || '', null, 2), 6000), output: stop.note, status: 'declined' }); const no = pick('reject_once') || pick('reject_always'); return { outcome: no ? { outcome: 'selected', optionId: no } : { outcome: 'cancelled' } }; }
     if (chat.mode === 'full' && (pick('allow_once') || pick('allow_always'))) return { outcome: { outcome: 'selected', optionId: pick('allow_once') || pick('allow_always') } };
     const tc = p.toolCall || {}; const known = t.tools.get(tc.toolCallId) || {};
-    const r = await this.hub.ask(t.chatId, { ask: 'permission', title: `${this.name} wants to ${tc.title || known.title || 'use a tool'}`, detail: cap(JSON.stringify(tc.rawInput || known.rawInput || '', null, 2), 6000), always: !!pick('allow_always') });
+    const said = JSON.stringify(tc.rawInput || known.rawInput || '', null, 2); const r = await this.hub.ask(t.chatId, { ask: 'permission', title: `${this.name} wants to ${tc.title || known.title || 'use a tool'}`, tool: kind || 'tool', does: kind === 'execute' && raw?.command ? 'command' : undefined, folder: raw?.cwd || chat.cwd, once: !!pick('allow_once'), detail: cap(said), cut: said.length > 20000, always: !!pick('allow_always') });
     const id = r?.decision === 'always' ? pick('allow_always') || pick('allow_once') : r?.decision === 'allow' ? pick('allow_once') || pick('allow_always') : r ? pick('reject_once') || pick('reject_always') : null;
     return id ? { outcome: { outcome: 'selected', optionId: id } } : { outcome: { outcome: 'cancelled' } };
   }

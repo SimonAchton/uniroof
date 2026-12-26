@@ -203,4 +203,4 @@ class Guard {
   async tidyUp(k) { if (Date.now() - (k.tidied || 0) < 36e5) return; k.tidied = Date.now(); const dir = path.join(this.dir, k.id); const used = new Set([...k.files.values()].map(f => f.copy)); for (const n of await fsp.readdir(dir)) { if (used.has(n)) { await fsp.utimes(path.join(dir, n), new Date(), new Date()).catch(() => {}); continue; } const s = await fsp.stat(path.join(dir, n)).catch(() => null); if (s && Date.now() - Math.max(s.mtimeMs, s.birthtimeMs, s.ctimeMs) > KEEP) await fsp.unlink(path.join(dir, n)).catch(() => {}); } }
   forget(projectId) { for (const [id] of this.now) if (id === projectId || id.startsWith(projectId + '-')) this.now.delete(id); fs.rmSync(path.join(this.dir, path.basename(projectId)), { recursive: true, force: true }); }
 }
-module.exports = { Guard, Check, tidy, guide, say, segments, runs };
+module.exports = { Guard, Check, tidy, guide, say, segments, runs, within, real };
