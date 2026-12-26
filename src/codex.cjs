@@ -45,7 +45,7 @@ function mapItem(it) {
     case 'commandExecution': { const c = plain(it.command); const one = c.replace(/\s+/g, ' '); return { kind: 'tool', title: one.length > 90 ? one.slice(0, 90) + '…' : one, detail: cap(c), output: cap(it.aggregatedOutput), status }; }
     case 'collabAgentToolCall': return it.tool !== 'spawnAgent' ? null : { kind: 'tool', title: `Helper: ${(it.prompt || '').replace(/\s+/g, ' ').slice(0, 80)}${it.model ? ` (${model(it.model)}${it.reasoningEffort ? ', ' + it.reasoningEffort : ''})` : ''}`, detail: cap(it.prompt), status };
     case 'subAgentActivity': return it.kind !== 'started' ? null : { kind: 'tool', title: `Helper started${it.agentPath ? ': ' + it.agentPath.split('/').pop().replace(/_/g, ' ') : ''}${it.model ? ` (${model(it.model)}${it.reasoningEffort ? ', ' + it.reasoningEffort : ''})` : ''}`, status: 'done' };
-    case 'fileChange': return { kind: 'tool', title: 'Changed ' + it.changes.map(c => path.basename(c.path)).join(', '), detail: cap(it.changes.map(c => `${c.path}\n${c.diff}`).join('\n\n')), paths: it.changes.map(c => c.path), status };
+    case 'fileChange': return { kind: 'tool', title: 'Changed ' + it.changes.map(c => path.basename(c.path)).join(', '), detail: cap(it.changes.map(c => `${c.path}\n${c.diff}`).join('\n\n')), paths: it.changes.flatMap(c => [c.path, c.kind?.move_path].filter(Boolean)), status };
     case 'mcpToolCall':
       if (it.server === 'uniroof') {
         if (SENDS.includes(it.tool) && status !== 'failed') return null; // shown as its own "sent" card

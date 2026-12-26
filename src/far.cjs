@@ -1,16 +1,15 @@
 'use strict';
 // Windows onto another of the user's computers: its chats in the same window as one's own, and its screen.
-const { BrowserWindow, dialog, protocol, screen } = require('electron'); const path = require('node:path'); const fs = require('node:fs'); const clips = require('./clip.cjs'); const { EVENTS } = require('./remote-chats.cjs');
+const { BrowserWindow, dialog, protocol, screen } = require('electron'); const path = require('node:path'); const fs = require('node:fs'); const clips = require('./clip.cjs'); const { EVENTS } = require('./remote-chats.cjs'); const { PIECE } = require('./open.cjs');
 const UI = path.join(__dirname, '..', 'ui'); const PRELOAD = path.join(__dirname, 'preload.cjs'); const LOST = 'The connection to that computer was lost.';
-const PIECE = 2e6; // a film comes in pieces, and the player asks for the next one when it needs it
-protocol.registerSchemesAsPrivileged([{ scheme: 'uniroof-far', privileges: { standard: true, secure: true, stream: true } }]); // pictures and films of chats there
+protocol.registerSchemesAsPrivileged(['uniroof-far', 'uniroof-film'].map(scheme => ({ scheme, privileges: { standard: true, secure: true, stream: true } }))); // pictures and films of chats there; films of chats here (open.cjs)
 
 class Far {
   constructor({ computers, handle, dress, looks, icon, local, theme }) { // handle: which calls a window may make; dress: the locks every window of the app has; looks: its frame on this system; local: what a chats window does on this side
     Object.assign(this, { computers, handle, dress, looks, icon, local, theme }); this.open = new Map(); // `${kind} ${id}` -> { w, pipe }
     protocol.handle('uniroof-far', async q => {
       try { const u = new URL(q.url); const c = computers.s.list.find(c => c.id.startsWith(u.hostname)); if (u.hostname.length < 16 || !c) return new Response(null, { status: 404 }); const p = u.searchParams.get('p'); const film = /\.(mp4|webm)$/i.exec(p); const [, a, z] = /^bytes=(\d+)-(\d*)$/.exec(q.headers.get('range')) || [0, 0, '']; const from = Number(a);
-        const r = await computers.link(c).request('GET', '/media?path=' + encodeURIComponent(p) + (film ? `&from=${from}&most=${z ? Math.min(PIECE, z - from + 1) : PIECE}` : ''), undefined, { ms: 30000 }); const l = []; for await (const b of r) l.push(b); const b = Buffer.concat(l); if (film) return new Response(b, { status: 206, headers: { 'x-content-type-options': 'nosniff', 'content-type': 'video/' + film[1].toLowerCase(), 'accept-ranges': 'bytes', 'content-length': String(b.length), 'content-range': `bytes ${from}-${from + b.length - 1}/${r.headers['x-size']}` } }); return new Response(b, { headers: { 'x-content-type-options': 'nosniff', 'content-type': { png: 'image/png', gif: 'image/gif', webp: 'image/webp' }[p.split('.').pop().toLowerCase()] || 'image/jpeg' } }); } catch { return new Response(null, { status: 502 }); }
+        const r = await computers.link(c).request('GET', '/media?path=' + encodeURIComponent(p) + (film ? `&chat=${encodeURIComponent(u.searchParams.get('c') || '')}&from=${from}&most=${z ? Math.min(PIECE, z - from + 1) : PIECE}` : ''), undefined, { ms: 30000 }); const l = []; for await (const b of r) l.push(b); const b = Buffer.concat(l); if (film) return new Response(b, { status: 206, headers: { 'x-content-type-options': 'nosniff', 'content-type': 'video/' + film[1].toLowerCase(), 'accept-ranges': 'bytes', 'content-length': String(b.length), 'content-range': `bytes ${from}-${from + b.length - 1}/${r.headers['x-size']}` } }); return new Response(b, { headers: { 'x-content-type-options': 'nosniff', 'content-type': { png: 'image/png', gif: 'image/gif', webp: 'image/webp' }[p.split('.').pop().toLowerCase()] || 'image/jpeg' } }); } catch { return new Response(null, { status: 502 }); }
     });
   }
   closeAll(id) { for (const [k, v] of this.open) if (!id || k.endsWith(id)) v.w.destroy(); }

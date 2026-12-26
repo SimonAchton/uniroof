@@ -30,7 +30,7 @@ function detail(name, i = {}) {
 
 // What a question is about, for whoever answers it without sitting here (approvals.cjs).
 const DOES = { Bash: 'command', PowerShell: 'command', Edit: 'files', MultiEdit: 'files', Write: 'files', NotebookEdit: 'files', Read: 'files', Glob: 'files', Grep: 'files', WebFetch: 'web', WebSearch: 'web' };
-const about = (chat, name, i = {}, o = {}) => ({ tool: name, folder: chat.cwd, does: DOES[name], ...(DOES[name] === 'files' ? { paths: [i.file_path || i.notebook_path || i.path || chat.cwd] } : {}), ...(i.dangerouslyDisableSandbox ? { wider: true } : {}) });
+const about = (chat, name, i = {}, o = {}) => ({ tool: name, folder: chat.cwd, does: DOES[name], ...(DOES[name] === 'files' ? { paths: [i.file_path || i.notebook_path || i.path || chat.cwd, ...[name === 'Glob' && i.pattern, name === 'Grep' && i.glob].filter(Boolean).map(g => path.resolve(chat.cwd, i.path || '', g))] } : {}), ...(i.dangerouslyDisableSandbox ? { wider: true } : {}) });
 
 // Helper agents Claude can start by itself, one per size of task.
 const HELPERS = {
@@ -73,7 +73,7 @@ class Claude {
   }
   // The user's hard blocks. A hook decides before every step, also in full access and for Claude's own helper agents.
   blocked(chat, i) {
-    const r = this.hub.keeper?.tool(chat, i.tool_name, i.tool_input); if (!r) return {}; if (r.note) this.hub.ruled?.(chat, i.tool_name, 'a hard block of the project', 'deny');
+    const r = this.hub.keeper?.tool(chat, i.tool_name, i.tool_input); if (!r) return {}; if (r.note) this.hub.ruled?.(chat, 'a hard block of the project', 'deny');
     return { hookSpecificOutput: { hookEventName: 'PreToolUse', ...(r.input ? { permissionDecision: 'allow', updatedInput: r.input } : { permissionDecision: 'deny', permissionDecisionReason: r.note }) } };
   }
   // Gives a general helper without a chosen model the one that fits its task.

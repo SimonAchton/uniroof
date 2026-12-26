@@ -12,6 +12,7 @@ const WORDS = [
   ['it touches Uniroof itself or the settings of an AI', /[\\/\s=]\.(claude|codex)\b|\.mcp\.json|claude\.json|\bguests\.json\b|approvals\.log\b|\buniroof_\w+|uniroof(-\w+)*[\\/]resources|(taskkill|stop-process|pkill|killall|\bkill)\b.*\buniroof\b/],
 ];
 const LOOSE = /set-executionpolicy(?![^\n;|&]*-scope[\s:]+process)/; // for one window only it changes nothing on the computer
+const KEYS = /(^|[\\/])(\.(ssh|aws|azure|gnupg|kube|docker|npmrc|netrc|pypirc|pgpass|git-credentials|gitconfig)|_netrc|\.env[^\\/]*|[^\\/]*\.env(\.[^\\/]*)?|id_(rsa|dsa|ecdsa|ed25519)[^\\/]*|credentials?(\.[^\\/]*)?|[^\\/]*\.(pem|pfx|p12|ppk|kdbx|key|jks|keystore))([\\/]|$)/i;
 const SCRIPT = /\.(ps1|psm1|bat|cmd|vbs|wsf|hta|reg|sh|zsh|command|scpt|lnk|url)$/i;
 function words(text, own) {
   const plain = String(text).toLowerCase(); const bare = plain.replace(/[`^"']/g, ''); // r"un"as and r`unas are runas
@@ -22,14 +23,24 @@ function reserved(item, { dirs, data }) {
   if (item.ask !== 'permission') return 'it is a question to the user, not an approval'; if (item.local) return 'it changes the app itself or gives more access'; if (item.wider) return 'it gives the chat more access'; if (item.once === false) return 'it cannot be allowed just once';
   if (!item.detail || !['command', 'files', 'web'].includes(item.does)) return 'it is neither a command nor work on files or a page, so what it does cannot be told'; if (item.cut) return 'it is too long to be shown in full';
   const own = [data.toLowerCase().replaceAll('/', '\\')]; const said = item.does === 'command' || item.does === 'web' || (item.paths || []).some(f => SCRIPT.test(f)) ? words(item.detail, own) : null; if (said) return said;
+  const places = dirs.filter(Boolean).map(real); if (item.does === 'command' && item.folder && !places.some(d => within(real(path.resolve(dirs[0], item.folder)), d))) return 'it runs outside the folders of this chat';
   if (item.does === 'files') {
-    if (!item.paths) return 'it is not known which files it is about'; const places = dirs.filter(Boolean).map(real);
-    for (const f of item.paths) { const at = real(path.resolve(item.folder || dirs[0], f)); if (within(at, real(data)) || !places.some(d => within(at, d))) return `${f} is outside the folders of this chat`; if (/(^|[\\/])(\.claude|\.codex|\.mcp\.json)([\\/]|$)/i.test(at)) return WORDS[5][0]; if (/[\\/]\.git([\\/]|$)/i.test(at)) return 'it changes how Git works in that folder'; if (/(^|[\\/])\.(ssh|env|npmrc|netrc)([\\/.]|$)/i.test(at)) return WORDS[0][0]; }
+    if (!item.paths?.length) return 'it is not known which files it is about';
+    for (const f of item.paths) { const at = real(path.resolve(item.folder || dirs[0], f)); if (within(at, real(data)) || !places.some(d => within(at, d))) return 'a file is outside the folders of this chat'; if (/(^|[\\/])(\.claude|\.codex|\.mcp\.json|guests\.json|approvals\.log)([\\/]|$)/i.test(at)) return WORDS[5][0]; if (/[\\/]\.git([\\/]|$)/i.test(at)) return 'it is about how Git works in that folder'; if (KEYS.test(at) || KEYS.test(f)) return WORDS[0][0]; }
   }
   return null;
 }
+// The program a command starts, by its name alone: no path, no arguments. 'unknown' when it is not plainly there.
+function program(command) {
+  let s = String(command).trim(); for (let n = 0; n < 8; n++) { const t = s.replace(/^(cd|pushd|set-location|set-executionpolicy)\b(?:"[^"]*"|'[^']*'|[^;&|\n"'])*(?:;|&&|\n)\s*/i, ''); if (t === s) break; s = t; }
+  const call = /^&\s*/.test(s); s = s.replace(/^&\s*/, ''); const q = /^(["'])([^"'\n]+)\1(?=\s|$)/.exec(s); const name = (q ? call || /\.(exe|cmd|bat|ps1|com)$/i.test(q[2]) ? q[2] : '' : /^[^\s;|&()<>"'`]+(?=[\s;|&<>]|$)/.exec(s)?.[0] || '').split(/[\\/]/).pop();
+  return /^[\w.+-]{1,60}$/.test(name) ? name : 'unknown';
+}
+// Only what is named here is written: which chat, what kind of tool, the answer, and where it came from. Never what a command or a file says.
+const KEPT = ['chat', 'id', 'ask', 'tool', 'program', 'answer', 'via', 'by', 'computer', 'window', 'input', 'rule', 'refused', 'given'];
+const row = o => Object.fromEntries(Object.entries(o.command === undefined ? o : { ...o, program: program(o.command) }).filter(([k, v]) => KEPT.includes(k) && v !== undefined).map(([k, v]) => [k, typeof v === 'string' ? v.slice(0, 200) : v]));
 // One line for each answer, also for those that were refused. If it cannot be written, nothing is answered.
-const note = (data, o) => fs.appendFileSync(path.join(data, 'approvals.log'), JSON.stringify({ at: new Date().toISOString(), ...o }) + '\n', { mode: 0o600 });
+const note = (data, o) => fs.appendFileSync(path.join(data, 'approvals.log'), JSON.stringify({ at: new Date().toISOString(), ...row(o) }) + '\n', { mode: 0o600 });
 // The same for every other answer the app takes: who gave it, and how. The user is not held up when it cannot be written.
 const tell = (data, o) => { try { note(data, o); } catch (e) { console.error('approvals.log cannot be written:', e.message); } };
-module.exports = { reserved, note, tell };
+module.exports = { reserved, note, tell, program };

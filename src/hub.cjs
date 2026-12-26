@@ -252,14 +252,14 @@ class Hub extends EventEmitter {
   ask(id, ask) {
     const s = this.state(id); const c = this.chat(id); const item = this.put(id, { kind: 'ask', ...ask, state: 'open' }, false);
     return new Promise(resolve => {
-      s.asks.set(item.id, { settle: (answer, who) => { if (!s.asks.delete(item.id)) return; if (!who?.written) this.log({ chat: c.title, id, ask: item.id, asked: item.title || 'A question', answer: answer ? answer.decision || (answer.answers ? 'answered' : 'dismissed') : 'none', via: 'unknown', ...who }); this.put(id, { ...item, state: answer ? 'done' : 'expired', answer }); this.changed(c); resolve(answer); } });
+      s.asks.set(item.id, { settle: (answer, who) => { if (!s.asks.delete(item.id)) return; if (!who?.written) this.log({ chat: c.title, id, ask: item.id, tool: item.tool || item.ask, command: item.does === 'command' ? item.detail : undefined, answer: answer ? answer.decision || (answer.answers ? 'answered' : 'dismissed') : 'none', via: 'unknown', ...who }); this.put(id, { ...item, state: answer ? 'done' : 'expired', answer }); this.changed(c); resolve(answer); } });
       this.changed(c, true); this.emit('attention', c); // a chat that needs an answer moves up the list, like one that finished
     });
   }
   settle(id, askId, answer, who) { const a = this.state(id).asks.get(askId); a?.settle(answer, who); return !!a; } // the first answer counts; false: it was too late. who: where it came from, for the log
   log() {} // one line in approvals.log; set by main.cjs
   // A step that a saved rule lets through or stops without asking: one line for each rule and turn.
-  ruled(c, asked, rule, answer = 'allow') { const t = this.state(c.id).turn; if (t) { if ((t.ruled ||= new Set()).has(rule + answer)) return; t.ruled.add(rule + answer); } this.log({ chat: c.title, id: c.id, asked, answer, via: 'rule', rule }); }
+  ruled(c, rule, answer = 'allow') { const t = this.state(c.id).turn; if (t) { if ((t.ruled ||= new Set()).has(rule + answer)) return; t.ruled.add(rule + answer); } this.log({ chat: c.title, id: c.id, answer, via: 'rule', rule }); }
   asking(id) { const s = this.state(id); return this.items(id).filter(i => i.kind === 'ask' && s.asks.has(i.id)); }
 
   // --- chats kept in the other apps -------------------------------------------------------------------------

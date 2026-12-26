@@ -29,6 +29,8 @@ const chev = () => { const i = icon('chevron-right'); i.classList.add('chev'); r
 const held = e => api.mac ? e.metaKey && !e.ctrlKey : e.ctrlKey; const combo = s => api.mac ? s.replace('Ctrl+Shift+', '⇧⌘').replace('Ctrl+', '⌘') : s; const BIN = api.win ? 'Recycle Bin' : 'Trash';
 const fileUrl = p => S.far ? `uniroof-far://${S.far.key}/?p=${encodeURIComponent(p)}` : 'file:///' + encodeURI((api.win ? p.replace(/\\/g, '/') : p).replace(/^\//, '')).replace(/#/g, '%23').replace(/\?/g, '%3F');
 
+const filmUrl = (p, id) => S.far ? `${fileUrl(p)}&c=${encodeURIComponent(id)}` : `uniroof-film://film/?o=${encodeURIComponent(id)}&p=${encodeURIComponent(p)}`; // open.cjs looks whether that chat may show it
+
 // --- markdown ---------------------------------------------------------------------------------------------------
 // A picture in an answer is shown when it lies on this computer. One from the internet stays a link, so that nothing is fetched by itself.
 const attr = s => String(s || '').replace(/[&"<>]/g, x => `&#${x.charCodeAt(0)};`); const PICTURE = /\.(png|jpe?g|gif|webp)$/i, FILM = /\.(mp4|webm)$/i;
@@ -49,8 +51,8 @@ const grown = n => { const s = $('scroll'); if (s.contains(n) && s.scrollHeight 
 // A film (mp4, webm) with its player. It loads when it comes near the view, and then only as much as its first picture needs.
 const near = new IntersectionObserver(l => { for (const x of l) if (x.isIntersecting) { near.unobserve(x.target); x.target.src = x.target.dataset.src; } }, { rootMargin: '500px' });
 function film(path, name, at) {
-  const p = picPath(path, at?.cwd, FILM); name ||= path.split(/[\\/]/).pop(); const other = () => S.far || !p ? el('span.chip', { title: path }, icon('file'), name) : fileLink(p, [name], at); if (!p) return other();
-  const v = el('video', { controls: true, preload: 'metadata', 'aria-label': name, 'data-src': fileUrl(p) }); const box = el('span.film', {}, v, el('small', {}, el('span', { title: p }, name), S.far || S.preview ? null : el('button', { onclick: () => call('openLink', at.id, p, true).catch(() => {}) }, 'Show in folder')));
+  const p = !S.preview && at?.id && picPath(path, at.cwd, FILM); name ||= path.split(/[\\/]/).pop(); const other = () => S.far || !p ? el('span.chip', { title: path }, icon('file'), name) : fileLink(p, [name], at); if (!p) return other();
+  const v = el('video', { controls: true, preload: 'metadata', 'aria-label': name, 'data-src': filmUrl(p, at.id) }); const box = el('span.film', {}, v, el('small', {}, el('span', { title: p }, name), S.far ? null : el('button', { onclick: () => call('openLink', at.id, p, true).catch(() => {}) }, 'Show in folder')));
   v.addEventListener('error', () => { if (!v.readyState) box.replaceWith(other()); }); v.addEventListener('loadedmetadata', () => grown(box)); near.observe(v); return box;
 }
 // Opens on this computer, and only what lies in the folder of the chat; main.cjs looks at that.

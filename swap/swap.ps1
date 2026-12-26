@@ -6,6 +6,7 @@
 #   3 copies the data folder beside itself; the data folder itself is only read
 #   4 renames the old folder (it stays), gives the new one its place and starts it
 #   5 looks for two minutes whether it is really up: its window, its port if it was open before, its version. If not: the old one gets its place back and is started
+#     What the new one wrote into the data folder meanwhile is put aside with it, and the copy from step 3 takes its place: the old version never meets data it does not know
 # The last line of the log starts with RESULT: new version | old version | nothing changed | not running.
 param(
   [Parameter(Mandatory = $true)][string]$Folder, [Parameter(Mandatory = $true)][string]$New, [Parameter(Mandatory = $true)][string]$List,
@@ -64,9 +65,9 @@ function Get-Main { Get-All | Where-Object { $_.ExecutablePath -eq $exe -and $_.
 function Get-Version([string]$dir) { try { (Get-Content -LiteralPath (Join-Path $dir 'resources\app\build.json') -Raw | ConvertFrom-Json).build } catch { 'an older version' } }
 function Test-Listens([int]$id) { @(Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue | Where-Object { $_.OwningProcess -eq $id }).Count -gt 0 }
 function Get-Answer([string]$dir, [string[]]$what) { # asked by Uniroof's own program, used as Node.js
-  $out = Join-Path $Work 'answer.txt'; $env:ELECTRON_RUN_AS_NODE = '1'
+  $box = Join-Path ([IO.Path]::GetTempPath()) ('uniroof-' + [Guid]::NewGuid().ToString('N')); New-Item -ItemType Directory $box | Out-Null; $out = Join-Path $box 'answer.txt'; $env:ELECTRON_RUN_AS_NODE = '1'
   try { $p = Start-Process -FilePath (Join-Path $dir 'Uniroof.exe') -ArgumentList (@((Join-Path $dir 'resources\app\swap\ask.cjs')) + $what | ForEach-Object { '"' + $_ + '"' }) -PassThru -NoNewWindow -RedirectStandardOutput $out; if (-not $p.WaitForExit(30000)) { $p.Kill(); $p.WaitForExit(); return 'no answer' }; $p.WaitForExit(); return ([string](Get-Content -LiteralPath $out -Raw)).Trim() }
-  finally { Remove-Item Env:\ELECTRON_RUN_AS_NODE; Remove-Item -LiteralPath $out -ErrorAction SilentlyContinue }
+  finally { Remove-Item Env:\ELECTRON_RUN_AS_NODE; Remove-Item -LiteralPath $box -Recurse -Force -ErrorAction SilentlyContinue }
 }
 function Move-Folder([string]$from, [string]$to) { # something may still hold a file in it for a moment
   for ($i = 0; ; $i++) { try { [IO.Directory]::Move($from, $to); return } catch { if ($i -ge 60) { throw }; Start-Sleep -Seconds 1 } }
@@ -91,11 +92,26 @@ function Wait-Up([string]$version) {
   return $miss
 }
 function Use-Folder([string]$dir) { $script:Folder = $dir; $script:exe = Join-Path $dir 'Uniroof.exe' }
+# Gives the old version the data as it was before the new one started. What the new one left stays beside it. Done once; when it does not work, the data folder stays as it is.
+function Restore-Data {
+  if (-not $script:ran) { return }; $script:ran = $false; $aside = "$dataFolder-failed-$stamp"
+  try {
+    if (-not (Test-Path -LiteralPath $copy)) { throw 'the copy is not there' }; Move-Folder $dataFolder $aside
+    try {
+      # The list of the commands that paired computers have started here goes on, so that none of them runs a second time.
+      $taken = Join-Path $aside 'computers\started.txt'; if (Test-Path -LiteralPath $taken) { Copy-Item -LiteralPath $taken -Destination (Join-Path $copy 'computers\started.txt') -Force }
+      # Links of the accounts to shared folders are not in a copy. Uniroof makes most of them again by itself, but not those of an account that was removed.
+      foreach ($a in Get-ChildItem -LiteralPath (Join-Path $aside 'accounts') -Directory -Force -ErrorAction SilentlyContinue) { foreach ($l in Get-ChildItem -LiteralPath $a.FullName -Directory -Force) { $to = Join-Path $copy "accounts\$($a.Name)\$($l.Name)"; if ($l.LinkType -eq 'Junction' -and (Test-Path -LiteralPath (Split-Path $to)) -and -not (Test-Path -LiteralPath $to)) { New-Item -ItemType Junction -Path $to -Target @($l.Target)[0] | Out-Null } } }
+      Move-Folder $copy $dataFolder
+    } catch { if (-not (Test-Path -LiteralPath $dataFolder)) { Move-Folder $aside $dataFolder }; throw }
+    Write-Step "The data is as it was before the new version started. What that one left is in $aside"
+  } catch { Write-Step "The data folder could not be put back ($($_.Exception.Message)). It is as the new version left it; the copy from before is $copy" }
+}
 function Restore-Old([string]$why) {
   $where = ''; Write-Step "Going back to the old version: $why"
   if ($script:swapped) { # the new one is ended first; it was started a moment ago by this script
     $m = Get-Main; if ($m) { $w = [Uniroof.Win]::Window($m.ProcessId); if ($w -ne [IntPtr]::Zero) { [Uniroof.Win]::Close($w) }; $t = (Get-Date).AddSeconds(15); while ((Get-Main) -and (Get-Date) -lt $t) { Start-Sleep -Milliseconds 500 } }
-    foreach ($p in Get-All) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }; Start-Sleep -Seconds 1
+    foreach ($p in Get-All) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }; Start-Sleep -Seconds 1; Restore-Data
   }
   try {
     if ($script:swapped) { Move-Folder $Folder "$Folder-failed-$stamp"; $script:swapped = $false; Write-Step "The new version was put aside: $Folder-failed-$stamp" }
@@ -105,7 +121,7 @@ function Restore-Old([string]$why) {
   Stop-Here "not running: the old version is in $Folder, but $miss" 4
 }
 
-$asked = $false; $old = ''; $swapped = $false; $listened = $false; $lock = $null
+$asked = $false; $old = ''; $swapped = $false; $listened = $false; $lock = $null; $copy = ''; $ran = $false # ran: the new version was started, so it may have written into the data folder
 try {
   # --- 1: checks
   $me = Get-Process -Id $PID; $dataFolder = $Data; if (-not $Data) { $dataFolder = Join-Path $env:USERPROFILE '.uniroof'; if (-not (Test-Path -LiteralPath $dataFolder) -and (Test-Path -LiteralPath (Join-Path $env:USERPROFILE '.switchboard'))) { $dataFolder = Join-Path $env:USERPROFILE '.switchboard' } }
@@ -151,7 +167,7 @@ try {
   $copy = "$dataFolder-before-$stamp"; robocopy $dataFolder $copy /E /XJ /R:3 /W:2 /MT:8 /NFL /NDL /NJH /NJS /NP | Out-Null; if ($LASTEXITCODE -ge 8) { Restore-Old "the data folder could not be copied ($LASTEXITCODE)" }; Write-Step "The data folder was copied to $copy"
   # --- 4: the new one in its place
   $old = "$Folder-old-$stamp"; Move-Folder $Folder $old; Write-Step "The old version is now $old"
-  Move-Folder $New $Folder; $swapped = $true; Write-Step 'The new version has its place.'; Start-Uniroof; Write-Step 'The new version was started.'
+  Move-Folder $New $Folder; $swapped = $true; Write-Step 'The new version has its place.'; $ran = $true; Start-Uniroof; Write-Step 'The new version was started.'
   # --- 5: is it up
   $miss = Wait-Up $version; if ($miss) { Restore-Old "after $UpSeconds seconds $miss" }
   Stop-Here "new version $version (window$(if ($listened) { ", port $Port" }) and version checked)" 0
@@ -160,7 +176,7 @@ try {
   if (-not $asked) { Stop-Here "nothing changed: $why" 2 }
   try { Restore-Old $why } catch { # last: the old one is started from where it is, and only looked for by its path
     $why = $_.Exception.Message; $runs = { @(Get-Process Uniroof -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe }) }
-    if ($old -and (Test-Path -LiteralPath $old)) { & $runs | Stop-Process -Force -ErrorAction SilentlyContinue; Use-Folder $old }
+    if ($old -and (Test-Path -LiteralPath $old)) { & $runs | Stop-Process -Force -ErrorAction SilentlyContinue; if ($ran) { Start-Sleep -Seconds 1; Restore-Data }; Use-Folder $old }
     for ($i = 0; $i -lt 2; $i++) { if (-not (& $runs).Count) { Start-Uniroof; Write-Step "The old version was started from $Folder" }; Start-Sleep -Seconds 10 }
     if ((& $runs).Count) { Stop-Here "old version (it runs from $Folder; its window and port could not be checked: $why)" 3 }; Stop-Here "not running: $why. Old version: $Folder" 4
   }
