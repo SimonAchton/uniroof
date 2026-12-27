@@ -1,7 +1,7 @@
 'use strict';
 // GPT chats: talks to OpenAI's own Codex program ("codex app-server") with its sign-in: the one the ChatGPT/Codex desktop app installed, or the Codex command line program.
 const fs = require('node:fs'); const path = require('node:path'); const os = require('node:os'); const readline = require('node:readline'); const { spawn } = require('node:child_process');
-const { cleanEnv, attached } = require('./env.cjs'); const { instructions, SENDS, describe: ours } = require('./peer-tools.cjs'); const usage = require('./usage.cjs'); const { WIN, MAC } = require('./platform.cjs'); const { locate } = require('./agents.cjs');
+const { cleanEnv, attached } = require('./env.cjs'); const { instructions, SENDS, describe: ours } = require('./peer-tools.cjs'); const usage = require('./usage.cjs'); const { newest, none } = require('./gpt-from.cjs'); const { WIN, MAC } = require('./platform.cjs'); const { locate } = require('./agents.cjs');
 const pictures = require('./pictures.cjs');
 const IMAGE = /\.(png|jpe?g|gif|webp)$/i;
 const cap = (s, n = 20000) => s && s.length > n ? s.slice(0, n) + '\n… (shortened)' : s || '';
@@ -183,7 +183,9 @@ class Codex {
     if (c) this.hub.put(c.id, { kind: 'tool', title: 'Blocked: ' + refused(m), detail: cap(String(m.tool_input?.command || JSON.stringify(m.tool_input, null, 2)), 6000), output: r.note, status: 'declined' }); // Codex itself does not show refused steps
     return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: r.note } };
   }
-  async family(name) { return (this.modelList ||= await this.models()).filter(m => m.id.endsWith('-' + name)).sort((a, b) => parseFloat(b.id.slice(4)) - parseFloat(a.id.slice(4)))[0]?.id; }
+  async family(name, from) { return newest(this.modelList ||= await this.models(), name, from)?.id; }
+  // A chat without a model of its own gets the default of Codex, which may be older than its project allows.
+  async allowed(chat, want) { const from = !want.model && this.hub.gptFrom?.(chat); if (!from) return want; const model = await this.family('sol', from); if (!model) throw none(from); return { ...want, model }; }
   // Codex keeps a chat it once opened in memory and does not notice when it goes on elsewhere (another account, the other app). Only a restart reads it again.
   quiet() { return !this.quicks.size && !this.waiting.size && !this.login && ![...this.threads.values()].some(t => t.done); }
   renew() { if (this.outdated.size && this.quiet()) this.closeAll(); }
@@ -194,8 +196,8 @@ class Codex {
     while (this.outdated.has(chat.session)) { this.renew(); if (this.outdated.has(chat.session)) await new Promise(r => setTimeout(r, 400)); if (this.hub.state?.(chat.id).turn?.stopped) throw new Error('Stopped.'); }
     if (chat.session && this.threads.has(chat.session)) return this.threads.get(chat.session);
     fs.mkdirSync(chat.cwd, { recursive: true });
-    const sol = await this.family('sol').catch(() => null); const luna = await this.family('luna').catch(() => null); const astra = await this.family('astra').catch(() => null);
-    const sizes = sol && luna && astra ? `\n- Model for each built-in helper agent: ${luna} at low effort for lookups, searches and simple edits; ${sol} at medium effort for ordinary work; ${astra} at high effort only for hard problems.` : '';
+    const from = this.hub.gptFrom?.(chat); const of = n => this.family(n, from).catch(() => null); const sol = await of('sol') || (from ? want.model : null), luna = await of('luna'), astra = from ? await of('astra') || sol : await of('astra');
+    const sizes = sol && luna && astra ? `\n- Model for each built-in helper agent: ${luna} at low effort for lookups, searches and simple edits; ${sol} at medium effort for ordinary work; ${astra} at high effort only for hard problems.${from ? ` Never one older than GPT-${from}: this project does not allow it.` : ''}` : '';
     const hooks = this.hub.keeper?.of(chat) ? await this.guardHook() : null;
     const base = { cwd: chat.cwd, approvalPolicy: approval(chat.mode), approvalsReviewer: reviewer(chat.mode), sandbox: SANDBOX[chat.mode], developerInstructions: instructions(chat) + sizes,
       config: { ...(hooks ? { hooks } : {}), 'mcp_servers.uniroof': { ...this.peer.config(chat.id), tool_timeout_sec: 1800 }, project_doc_fallback_filenames: ['CLAUDE.md'], project_doc_max_bytes: 65536, ...(sol ? { 'agents.default_subagent_model': sol, 'agents.default_subagent_reasoning_effort': 'medium' } : {}) }, ...(want.model ? { model: want.model } : {}) };
@@ -209,7 +211,7 @@ class Codex {
   async turn(chat, job) {
     const a = await this.call('account/read', { refreshToken: false });
     if (!a.account && a.requiresOpenaiAuth) throw coded('GPT is not signed in yet.', 'signin-gpt');
-    const want = job.run || { model: chat.model, effort: chat.effort }; const list = this.modelList ||= await this.models().catch(() => null); const m = list?.find(x => want.model ? x.id === want.model : x.isDefault);
+    const want = await this.allowed(chat, job.run || { model: chat.model, effort: chat.effort }); const list = this.modelList ||= await this.models().catch(() => null); const m = list?.find(x => want.model ? x.id === want.model : x.isDefault);
     const model = want.model || m?.id; const effort = want.effort || m?.defaultEffort; // both named every time: Codex keeps the previous values otherwise
     const t = await this.attach(chat, want); t.stopWanted = false; const images = []; let text = job.text;
     const skill = job.skill && { type: 'skill', name: job.skill.name, path: job.skill.path }; if (skill) text = text.replace(/^\//, '$');
@@ -221,7 +223,7 @@ class Codex {
         .catch(e => { t.done = null; reject(e); });
     });
   }
-  async compact(chat, job) { const t = await this.attach(chat, job.run || {}); await new Promise((resolve, reject) => { t.done = { resolve, reject }; this.raw('thread/compact/start', { threadId: chat.session }).catch(e => { t.done = null; reject(e); }); }); }
+  async compact(chat, job) { const t = await this.attach(chat, await this.allowed(chat, job.run || {})); await new Promise((resolve, reject) => { t.done = { resolve, reject }; this.raw('thread/compact/start', { threadId: chat.session }).catch(e => { t.done = null; reject(e); }); }); }
   async commands(chat) { const r = await this.call('skills/list', { cwds: [chat.cwd] }); return r.data.flatMap(e => e.skills).filter(s => s.enabled).map(s => ({ name: s.name, note: s.interface?.shortDescription || s.shortDescription || s.description, path: s.path })); }
   configure(chat, role) { if (role && chat.session) this.close(chat); } // rejoined with the new instructions on the next message
   interrupt(threadId, t) { return this.raw('turn/interrupt', { threadId, turnId: t.turnId }).catch(() => {}); }

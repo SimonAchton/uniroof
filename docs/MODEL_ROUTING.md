@@ -46,6 +46,15 @@ The figures compare GPT-6.3 Astra with Claude Opus 5.5 at maximum effort. No ind
 
 Exact values per kind of work are in `TABLE`.
 
+## A project that takes no older GPT model (27 Dec 2026)
+A project can set the oldest GPT version its chats and helpers get by themselves, in its brief: `project-brief/MODELS.json` with `{ "gptFrom": "6.3" }`. The code is `src/gpt-from.cjs`.
+
+- Everything below that version is left out. If the family in the table has none left, Sol is taken, else Astra, with the effort of the table, so small work stays cheap. A newer Sol is used as soon as OpenAI lists it.
+- It also counts for very long chats, for shortening a chat, for Codex's built-in helper agents and for a chat without a model of its own.
+- If no model is new enough, a chat that is not tied to GPT goes to Claude; otherwise it says so. It never falls back to an older one. The same goes for a file with a mistake in it.
+- A model the user has chosen for a chat stays. The small model that labels messages is outside every project and stays too.
+- The file is read for each message and goes along to paired computers with the next piece of work. Projects without it notice nothing.
+
 ## Sources
 - https://platform.claude.com/docs/en/about-claude/models/choosing-a-model
 - https://platform.claude.com/docs/en/build-with-claude/effort

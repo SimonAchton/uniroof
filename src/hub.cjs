@@ -1,7 +1,7 @@
 'use strict';
 // Owns every chat and project: metadata, transcripts, one turn at a time per chat, choosing the AI for each turn,
 // and delivery of messages between chats.
-const crypto = require('node:crypto'); const { EventEmitter } = require('node:events'); const path = require('node:path'); const { fold } = require('./platform.cjs'); const { tidy } = require('./blocks.cjs');
+const crypto = require('node:crypto'); const { EventEmitter } = require('node:events'); const path = require('node:path'); const { gptFrom, fits } = require('./gpt-from.cjs'); const { fold } = require('./platform.cjs'); const { tidy } = require('./blocks.cjs');
 const uid = () => crypto.randomUUID();
 const far = new (require('node:async_hooks').AsyncLocalStorage)(); // set while another computer sends something: { name, ask: it may not change this computer without asking, over: it was shut out }
 const MAX_DEPTH = 16;       // longest back-and-forth between chats without the user writing anything
@@ -69,6 +69,7 @@ class Hub extends EventEmitter {
 
   // --- projects ---------------------------------------------------------------------------------------------
   saveProject(p) { this.store.save(); this.emit('event', { type: 'project', project: p }); return p; }
+  gptFrom(c) { const p = c?.projectId && this.projects.find(p => p.id === c.projectId); return p ? gptFrom(p.cwd) : null; } // the oldest GPT version its chats may get by themselves
   createProject(o) { const p = { id: uid().slice(0, 8), name: o.name, cwd: o.cwd, createdAt: Date.now() }; this.projects.push(p); return this.saveProject(p); }
   // mode: the access of every chat in the project, those it has and those to come. One chat can still be given its own afterwards.
   updateProject(id, patch) { const p = this.project(id); const was = p.accounts; if ('mode' in patch && !ACCESS[patch.mode]) throw new Error('There is no such access setting.'); if ('dirs' in patch) patch = { ...patch, dirs: folders(patch.dirs) }; for (const k of ['name', 'cwd', 'collapsed', 'accounts', 'brief', 'dirs', 'pinned', 'mode', 'team']) if (k in patch) p[k] = patch[k]; if ('team' in patch) for (const c of this.chats) if (c.projectId === id) this.state(c.id).renew = true; if ('accounts' in patch) for (const c of this.chats) if (c.projectId === id && c.pins) for (const k of Object.keys(c.pins)) if ((patch.accounts?.[k] || null) !== (was?.[k] || null)) { delete c.pins[k]; this.changed(c); } if ('mode' in patch) for (const c of this.chats) if (c.projectId === id && c.mode !== p.mode) this.update(c.id, { mode: p.mode }); if ('dirs' in patch) for (const c of this.chats) if (c.projectId === id) this.redir(c); return this.saveProject(p); }
@@ -158,7 +159,7 @@ class Hub extends EventEmitter {
   // Decides AI, model and effort for this turn, and carries the conversation over when the AI changes.
   async route(c, job) {
     let run;
-    if (job.action) { job.run = c.run?.model ? c.run : null; return; }
+    if (job.action) { job.run = c.run?.model && (c.model || c.run.provider !== 'gpt' || fits(c.run.model, this.gptFrom(c))) ? c.run : null; return; }
     if (c.model || !this.router) {
       const p = c.ai || c.provider || 'claude'; const m = this.router && (await this.router.list(p, c) || []).find(x => x.id === c.model);
       run = { provider: p, model: c.model, name: m?.name || c.model || NAMES[p], effort: c.effort };
@@ -222,7 +223,7 @@ class Hub extends EventEmitter {
         }
       }
       this.put(c.id, { kind: 'error', text: error.message, code: error.code });
-    }
+    } else if (error && !s.turn.stopped) this.put(c.id, { kind: 'error', text: error.message }); // a new chat for which no AI could be chosen
     if (!this.closing) this.taken(c.id, job); const { answer, stopped } = s.turn; const l = this.items(c.id); const last = l.slice(l.findIndex(i => i.id === jobs.at(-1).item.id)).filter(i => i.kind === 'assistant').at(-1);
     if (last && !error) this.put(c.id, { id: last.id, final: true, run: c.run });
     s.busy = false; s.turn = null; s.agents.clear(); c.unread = true; c.syncedAt = Date.now(); this.changed(c, true);

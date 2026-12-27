@@ -51,7 +51,7 @@ function guess(text, files = []) {
   return { kind, level, title: '' };
 }
 
-const usage = require('./usage.cjs');
+const usage = require('./usage.cjs'); const { fits, newest, none } = require('./gpt-from.cjs');
 
 class Router {
   constructor(hub) {
@@ -98,8 +98,7 @@ class Router {
     if (!TABLE[p]) { const m = (await this.list(p, chat) || []).find(x => x.id === chat?.model); return { model: m?.id || null, name: m?.name || this.hub.providers[p]?.name || p, effort: null }; } // another agent: its own choice unless the user picked a model
     const [family, effort] = (TABLE[p][kind] || TABLE[p].any)[level - 1]; const all = await this.list(p, chat) || [];
     if (p === 'claude') { const m = all.find(x => x.id === family); return { model: family, name: m?.name || family[0].toUpperCase() + family.slice(1), effort }; }
-    const ver = m => parseFloat((m.id.match(/gpt-([\d.]+)/) || [])[1]) || 0;
-    const m = all.filter(x => x.id.endsWith('-' + family)).sort((a, b) => ver(b) - ver(a))[0] || all.find(x => x.isDefault);
+    const from = this.hub.gptFrom?.(chat); const m = newest(all, family, from) || (from ? null : all.find(x => x.isDefault)); if (from && !m) throw none(from);
     return { model: m?.id || null, name: m?.name || 'GPT', effort: !m || m.efforts.includes(effort) ? effort : m.defaultEffort };
   }
   // now: the AI this chat runs on. only: the AI the user limited the chat to.
@@ -120,9 +119,9 @@ class Router {
     l ||= await this.label(o.text, o.files, o.before);
     let { kind, level } = l; if (chat.role === 'manager') { kind = 'planning'; level = Math.max(2, level); }
     if (o.boost && last) { kind = last.kind; level = Math.min(4, last.level + 1); }
-    const p = await this.provider(kind, level, chat.provider, chat.ai, chat); const run = chat.run;
-    if (!o.boost && run?.model && run.provider === p && last && o.size > LONG && level <= last.level) return { ...run, kind: last.kind, level: last.level, title: l.title, why: 'kept, long conversation' };
-    const m = await this.pick(p, kind, level, chat); if (o.boost && last?.level === 4) m.effort = 'max';
+    let p = await this.provider(kind, level, chat.provider, chat.ai, chat); const run = chat.run;
+    if (!o.boost && run?.model && run.provider === p && last && o.size > LONG && level <= last.level && (p !== 'gpt' || fits(run.model, this.hub.gptFrom?.(chat)))) return { ...run, kind: last.kind, level: last.level, title: l.title, why: 'kept, long conversation' };
+    const m = await this.pick(p, kind, level, chat).catch(async e => { if (p !== 'gpt' || chat.ai || !this.hub.providers.claude || !await this.ready('claude', chat)) throw e; p = 'claude'; return this.pick(p, kind, level, chat); }); if (o.boost && last?.level === 4) m.effort = 'max';
     return { provider: p, ...m, kind, level, title: l.title, why: KINDS[kind] + ['', ', simple', '', ', hard', ', very hard'][level] };
   }
 
