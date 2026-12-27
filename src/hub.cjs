@@ -5,6 +5,7 @@ const crypto = require('node:crypto'); const { EventEmitter } = require('node:ev
 const uid = () => crypto.randomUUID();
 const far = new (require('node:async_hooks').AsyncLocalStorage)(); // set while another computer sends something: { name, ask: it may not change this computer without asking, over: it was shut out }
 const MAX_DEPTH = 16;       // longest back-and-forth between chats without the user writing anything; in a project with a limit of its own that limit counts here too
+const HOLD = 1000, BACK = 'taken back by the AI: already answered by a rule'; // HOLD: how long a question the AI can take back waits before it is shown
 const RETRY = 10000, WORK = new Set(['assistant', 'tool', 'todo', 'picture', 'thinking', 'ask']); // WORK: what only comes from an AI at work
 const MAX_PEER = 60;        // total chat-to-chat messages since the user last wrote; the user can give a project a limit of its own
 const count = n => Number.isInteger(n) && n >= 1 && n <= 1000;
@@ -256,11 +257,18 @@ class Hub extends EventEmitter {
   }
 
   // --- approvals and questions ------------------------------------------------------------------------------
-  // Resolves to the user's answer, or null when the turn ends first.
-  ask(id, ask) {
-    const s = this.state(id); const c = this.chat(id); const item = this.put(id, { kind: 'ask', ...ask, state: 'open' }, false);
+  // Resolves to the user's answer, or null when the turn ends first or the AI takes the question back (signal), as Claude Code does when a hook of the project
+  // has answered it. Such an answer mostly comes at once, so a question with a signal is shown only if it still stands after a moment. Taking back never allows anything.
+  async ask(id, ask, signal) {
+    const s = this.state(id); const c = this.chat(id); const log = (item, answer, who) => this.log({ chat: c.title, id, ask: item.id, tool: item.tool || item.ask, command: item.does === 'command' ? item.detail : undefined, answer: answer ? answer.decision || (answer.answers ? 'answered' : 'dismissed') : 'none', via: 'unknown', ...who });
+    if (signal) {
+      const t = s.turn; await new Promise(r => { const end = () => { clearTimeout(timer); signal.removeEventListener('abort', end); r(); }; const timer = setTimeout(end, HOLD); signal.addEventListener('abort', end); if (signal.aborted) end(); });
+      const via = t?.stopped ? 'the chat was stopped' : signal.aborted ? BACK : t && s.turn !== t || !this.chats.includes(c) ? 'the turn ended' : null; if (via) { log(ask, null, { via }); return null; }
+    }
+    const item = this.put(id, { kind: 'ask', ...ask, state: 'open' }, false);
     return new Promise(resolve => {
-      s.asks.set(item.id, { settle: (answer, who) => { if (!s.asks.delete(item.id)) return; if (!who?.written) this.log({ chat: c.title, id, ask: item.id, tool: item.tool || item.ask, command: item.does === 'command' ? item.detail : undefined, answer: answer ? answer.decision || (answer.answers ? 'answered' : 'dismissed') : 'none', via: 'unknown', ...who }); this.put(id, { ...item, state: answer ? 'done' : 'expired', answer }); this.changed(c); resolve(answer); } });
+      const back = () => s.asks.get(item.id)?.settle(null, { via: BACK }); signal?.addEventListener('abort', back);
+      s.asks.set(item.id, { settle: (answer, who) => { if (!s.asks.delete(item.id)) return; signal?.removeEventListener('abort', back); if (!who?.written) log(item, answer, who); this.put(id, { ...item, state: answer ? 'done' : 'expired', answer }); this.changed(c); if (!s.asks.size) this.emit('answered', c); resolve(answer); } });
       this.changed(c, true); this.emit('attention', c); // a chat that needs an answer moves up the list, like one that finished
     });
   }

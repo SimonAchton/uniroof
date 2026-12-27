@@ -39,7 +39,7 @@ async function start() {
   hub.computers.hooks = { ...remoteChats.chats(hub, API, DATA), screen: share, control: true }; sign = new Sign(w => allowed(w, name => { if (name !== 'hostStop') throw new Error('Not allowed.'); return API.hostStop(); })); hub.on('event', e => { if (e.type === 'computers') sign.set(e.state.host.views.filter(v => v.kind !== 'chats' && v.kind !== 'team' && !(v.peek && e.state.host.running.some(j => j.by === v.name))).map(v => ({ name: v.name, control: v.kind === 'control' }))); }); Promise.resolve(hub.computers.s.host && hub.computers.setHost(true)).catch(e => console.error(e)).then(() => hub.computers.resume()); hub.on('closed', id => { hub.terminals.closeOwner(id); hub.browser.close(id); });
   nativeTheme.themeSource = hub.store.data.settings.theme || 'system';
   hub.on('event', e => { if (win && !win.isDestroyed()) win.webContents.send('event', e); }); hub.team.start();
-  hub.on('attention', c => notify(c, 'Needs your answer'));
+  const asked = new Map(); hub.on('attention', c => { const n = notify(c, 'Needs your answer'); if (n) asked.set(c.id, n); }); hub.on('answered', c => { asked.get(c.id)?.close(); asked.delete(c.id); });
   hub.on('turn-end', c => { const p = c.projectId && hub.projects.find(x => x.id === c.projectId); if (p?.brief) { try { ticks(p); } catch { /* unreadable just now */ } hub.emit('event', { type: 'board', id: p.id }); } });
   hub.on('turn-end', (c, r) => { if (!r.stopped && !r.more) notify(c, r.error ? 'Something went wrong' : 'Finished'); });
   Menu.setApplicationMenu(Menu.buildFromTemplate(menus()));
@@ -82,7 +82,7 @@ let usedAt = 0; function used(e) { // another computer does something here: the 
 function external(url) { if (/^https?:\/\//i.test(url)) shell.openExternal(url); }
 function notify(c, body) {
   if (!win || c.parent || win.isFocused() || !Notification.isSupported()) return;
-  const n = new Notification({ title: c.title, body: `${NAMES[c.provider]}: ${body}` }); n.on('click', () => { win.show(); win.focus(); win.webContents.send('event', { type: 'open', id: c.id }); }); n.show();
+  const n = new Notification({ title: c.title, body: `${NAMES[c.provider]}: ${body}` }); n.on('click', () => { win.show(); win.focus(); win.webContents.send('event', { type: 'open', id: c.id }); }); n.show(); return n;
 }
 const folder = () => prefer(path.join(app.getPath('documents'), 'Uniroof'), path.join(app.getPath('documents'), 'Switchboard')); const mode = pid => ({ mode: pid && hub.project(pid).mode || hub.store.data.settings.mode || 'ask' });
 // Every agent the user could pick gets a provider; none starts a program before a chat uses it.

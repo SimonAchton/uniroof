@@ -168,7 +168,7 @@ class Claude {
   }
   async permit(chat, name, input, o) {
     if (name === 'AskUserQuestion') {
-      const a = await this.hub.ask(chat.id, { ask: 'question', questions: input.questions.map(q => ({ id: q.question, header: q.header, question: q.question, options: q.options, multi: q.multiSelect })) });
+      const a = await this.hub.ask(chat.id, { ask: 'question', questions: input.questions.map(q => ({ id: q.question, header: q.header, question: q.question, options: q.options, multi: q.multiSelect })) }, o.signal);
       if (!a?.answers) return { behavior: 'deny', message: 'The user did not answer.' };
       return { behavior: 'allow', updatedInput: { ...input, answers: Object.fromEntries(Object.entries(a.answers).map(([k, v]) => [k, v.join(', ')])) } };
     }
@@ -177,7 +177,7 @@ class Claude {
     }
     const session = (o.suggestions || []).map(s => ({ ...s, destination: 'session' }));
     const text = detail(name, input); const a = await this.hub.ask(chat.id, { ask: 'permission', ...about(chat, name, input), title: o.title || `Claude wants to use ${o.displayName || name}`, reason: o.decisionReason,
-      detail: cap(text), cut: text.length > 20000, always: session.length > 0 && !o.suppressAlwaysAllowRule });
+      detail: cap(text), cut: text.length > 20000, always: session.length > 0 && !o.suppressAlwaysAllowRule }, o.signal);
     if (a?.decision === 'allow') return { behavior: 'allow', updatedInput: input };
     if (a?.decision === 'always') return { behavior: 'allow', updatedInput: input, updatedPermissions: session };
     return { behavior: 'deny', message: a?.by ? `Declined by the project manager chat "${a.by.title}" on ${a.by.computer}, not by the user. Its reason: ${a.reason}` : 'The user declined this action.' };
