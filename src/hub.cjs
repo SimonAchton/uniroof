@@ -4,7 +4,7 @@
 const crypto = require('node:crypto'); const { EventEmitter } = require('node:events'); const path = require('node:path'); const { gptFrom, fits } = require('./gpt-from.cjs'); const { fold } = require('./platform.cjs'); const { tidy } = require('./blocks.cjs');
 const uid = () => crypto.randomUUID();
 const far = new (require('node:async_hooks').AsyncLocalStorage)(); // set while another computer sends something: { name, ask: it may not change this computer without asking, over: it was shut out }
-const MAX_DEPTH = 16;       // longest back-and-forth between chats without the user writing anything
+const MAX_DEPTH = 16;       // longest back-and-forth between chats without the user writing anything; in a project with a limit of its own that limit counts here too
 const RETRY = 10000, WORK = new Set(['assistant', 'tool', 'todo', 'picture', 'thinking', 'ask']); // WORK: what only comes from an AI at work
 const MAX_PEER = 60;        // total chat-to-chat messages since the user last wrote; the user can give a project a limit of its own
 const count = n => Number.isInteger(n) && n >= 1 && n <= 1000;
@@ -316,10 +316,11 @@ class Hub extends EventEmitter {
     const o = this.ownPeers(p); if (!o || !m) return; if (m.wrote > (this.peerTold.get(p.id) || 0)) { this.peerTold.set(p.id, m.wrote); o.n = 0; } o.away.set(id, Number.isInteger(m.used) && m.used > 0 ? m.used : 0);
   }
   peersFromAway(p, id, r) { const o = this.ownPeers(p); if (o && Number.isInteger(r?.n) && r.n > 0 && r.wrote >= this.peerWrote) o.away.set(id, Math.max(r.n, o.away.get(id) || 0)); } // older than the user's last message: counts no more
+  depthMax(p) { return this.ownPeers(p) ? Math.max(MAX_DEPTH, this.peerMax(p)) : MAX_DEPTH; } // where the user allows more messages, a long back-and-forth is only ended by their number
   // Between two projects a message counts in both, and the stricter one decides.
   guard(depth, ...chats) {
     const of = new Set(chats.map(c => { const p = c.projectId && this.projects.find(p => p.id === c.projectId); return this.ownPeers(p) ? p : null; })); const full = p => p ? this.usedPeers(this.ownPeers(p)) >= this.peerMax(p) : this.peerCount >= MAX_PEER;
-    if (depth > MAX_DEPTH || [...of].some(full)) throw new Error('Limit reached for messages between chats without the user. Not sent. Finish your turn and tell the user where things stand; they can write a message to continue.');
+    if ([...of].some(p => depth > this.depthMax(p) || full(p))) throw new Error('Limit reached for messages between chats without the user. Not sent. Finish your turn and tell the user where things stand; they can write a message to continue.');
     for (const p of of) if (p) this.ownPeers(p).n++; else this.peerCount++;
   }
   sendPeer(from, ref, message, expectReply) { const dst = this.findPeer(from, ref); return this.deliver(this.chat(from), dst, message, expectReply); }
