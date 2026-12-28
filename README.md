@@ -34,6 +34,8 @@ Take the zip from [Releases](https://github.com/SimonAchton/uniroof/releases), u
 - GPT needs the OpenAI Codex app installed and signed in.
 - Claude runs in Anthropic's own program, which is not in the zip. The app downloads it from Anthropic's npm page when you press Get Claude, and checks that it is the published file. You sign in inside that program, with your Claude subscription or an Anthropic API account.
 
+**New versions:** from 0.2.0 on, Uniroof tells you at the bottom of the chat list when a new version is out. Press Update, then Restart. It waits until no chat is working, keeps your chats, and goes back to the old version by itself if the new one does not start. The old version and a copy of your data stay beside the new ones for three days. For this it asks GitHub for the latest release a few times a day and sends nothing about you; you can turn that off under Usage. On a Mac or Linux the notice opens the download page.
+
 Uniroof is not made or endorsed by Anthropic or OpenAI.
 
 ## Use your other computers

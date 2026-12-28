@@ -484,6 +484,7 @@ function event(e) {
   else if (e.type === 'usage') { const id = e.account || inUse(e.provider); (S.looks[e.provider][id] ||= {}).usage = e.usage; if (id === inUse(e.provider)) S.usage[e.provider] = e.usage; drawUsage(); }
   else if (e.type === 'models') api.call('models', e.provider).then(m => { S.models[e.provider] = m; if (chat()) drawBar(); }).catch(() => {});
   else if (e.type === 'fetching') { S.fetching = e.mb; const x = document.querySelector('#popover .got'); if (x) x.textContent = got(); }
+  else if (e.type === 'update') learnUpdate(e);
   else if (e.type === 'computers') learnComputers(e.state);
   else if (e.type === 'team') learnTeam(e.state);
   else if (e.type === 'used') toast(`${e.text}.`);
@@ -518,6 +519,6 @@ addEventListener('DOMContentLoaded', async () => {
     if (e.key === 'Escape') { if (!$('menu').hidden) { closeMenu(); e.preventDefault(); } else if (popKind) closePopover(); else if (chat()?.busy && can('chats', 'use') && !document.querySelector('dialog[open]')) call('stop', S.cur); }
     else if (held(e) && k === 'b') does(toggleBar); else if (held(e) && k === 'k') does(() => { document.body.classList.contains('noside') && toggleBar(); $('search').focus(); $('search').select(); }); else if (held(e) && k === 'n') does(() => can('chats', 'use') && create(S.proj || chat()?.projectId || null));
   });
-  const i = await api.call('init').catch(e => { S.far ||= { name: 'the other computer', may: {} }; askLost({ text: e.message }); throw e; }); if (i.far) farWindow(i.far); S.settings = i.settings; S.home = i.home; S.groups = i.groups; windowState(i.window); for (const c of i.chats) S.chats.set(c.id, c); for (const p of i.projects) S.projects.set(p.id, p); learnAgents(i.agents || []); drawColors(); startPanes(i.settings); drawAgents(); drawUsage();
+  const i = await api.call('init').catch(e => { S.far ||= { name: 'the other computer', may: {} }; askLost({ text: e.message }); throw e; }); if (i.far) farWindow(i.far); S.settings = i.settings; S.home = i.home; S.groups = i.groups; windowState(i.window); for (const c of i.chats) S.chats.set(c.id, c); for (const p of i.projects) S.projects.set(p.id, p); learnAgents(i.agents || []); drawColors(); startPanes(i.settings); if (i.update) learnUpdate(i.update); drawAgents(); drawUsage();
   const l = i.settings.last || {}; if (S.chats.has(l.chat)) open(l.chat); else if (S.projects.has(l.project)) openProject(l.project); else show(); refresh('claude'); refresh('gpt'); if (i.crash) askCrash(i.crash);
 });

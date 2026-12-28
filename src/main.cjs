@@ -7,11 +7,12 @@ const DATA = process.env.UNIROOF_DATA || prefer(path.join(os.homedir(), '.uniroo
 app.setPath('userData', path.join(DATA, 'window')); app.setAppUserModelId('Uniroof');
 const { search, Index } = require('./search.cjs'); const brief = require('./brief.cjs'); const { Guard, guide: blocked } = require('./blocks.cjs'); const copies = require('./copies.cjs'); const { instructions } = require('./peer-tools.cjs'); const { Handover } = require('./handover.cjs'); const { Store } = require('./store.cjs'); const { Hub, NAMES, uid } = require('./hub.cjs'); const { Claude } = require('./claude.cjs'); const { Codex } = require('./codex.cjs'); const { PeerHttp } = require('./mcp-http.cjs'); const { Acp } = require('./acp.cjs'); const agentKit = require('./agents.cjs'); const { Accounts } = require('./accounts.cjs'); const { Router } = require('./router.cjs'); const { Terminals } = require('./panes/terminal.cjs'); const { Browser } = require('./panes/browser.cjs'); const files = require('./panes/files.cjs');
 const { shape, state, act } = require('./shape.cjs'); const { Program } = require('./claude-program.cjs'); const { Computers } = require('./computers.cjs'); const { tell } = require('./approvals.cjs'); const { Far } = require('./far.cjs'); const { Team } = require('./team.cjs'); const { share, Sign } = require('./share.cjs'); const remoteChats = require('./remote-chats.cjs'); const { wake, Watch } = require('./wake.cjs'); const { opens, show: showFilm } = require('./open.cjs');
+const { Updates } = require('./updates.cjs'); const VERSION = require('../package.json').version;
 const { WIN, MAC, fold, fullPath, endAll } = require('./platform.cjs');
 
 const callers = new Map(); // which calls each window may make
 const touched = new Map(); let from = null; // the last real click or key in each window, and the window whose call is being taken: for approvals.log
-let win, hub, peer, program, far, sign, sure = false; // sure: the user chose to quit although chats are working
+let win, hub, peer, program, updates, far, sign, sure = false; // sure: the user chose to quit although chats are working
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
   app.on('second-instance', () => { if (win && !win.isDestroyed()) { if (win.isMinimized()) win.restore(); win.focus(); } });
@@ -37,7 +38,7 @@ async function start() {
   const guide = instructions.extra; instructions.extra = c => { const l = hub.dirs(c); return guide(c) + (hub.team?.guide(c) || '') + blocked(hub.keeper.list(c)) + (l.length ? `\n\nBesides the chat's own folder, the user gave this chat access to these folders:\n${l.map(d => '- ' + d).join('\n')}` : ''); };
   protocol.handle('uniroof-film', q => showFilm(hub, q)); hub.terminals = new Terminals(hub); hub.browser = new Browser(hub, () => win); hub.computers = new Computers(hub, DATA, small); hub.handover = new Handover(hub, mode); hub.team = new Team(hub, DATA); hub.crash = new Watch(DATA, hub, online); hub.app = { agents: agentList, folder, set: (k, v) => { API.setting(k, v); hub.emit('event', { type: 'settings', key: k, value: v }); }, setAgent: API.setAgent, addBrief: API.addBrief, hostSet: API.hostSet, hostLevel: API.hostLevel, computerRemove: API.computerRemove }; hub.on('used', used); far = new Far({ computers: hub.computers, handle: allowed, dress, looks, icon: ICON, local: { act, state, saveImage: (...a) => API.saveImage(...a), setting: (...a) => API.setting(...a) }, theme: () => hub.store.data.settings });
   hub.computers.hooks = { ...remoteChats.chats(hub, API, DATA), screen: share, control: true }; sign = new Sign(w => allowed(w, name => { if (name !== 'hostStop') throw new Error('Not allowed.'); return API.hostStop(); })); hub.on('event', e => { if (e.type === 'computers') sign.set(e.state.host.views.filter(v => v.kind !== 'chats' && v.kind !== 'team' && !(v.peek && e.state.host.running.some(j => j.by === v.name))).map(v => ({ name: v.name, control: v.kind === 'control' }))); }); Promise.resolve(hub.computers.s.host && hub.computers.setHost(true)).catch(e => console.error(e)).then(() => hub.computers.resume()); hub.on('closed', id => { hub.terminals.closeOwner(id); hub.browser.close(id); });
-  nativeTheme.themeSource = hub.store.data.settings.theme || 'system';
+  updates = newVersions(); nativeTheme.themeSource = hub.store.data.settings.theme || 'system';
   hub.on('event', e => { if (win && !win.isDestroyed()) win.webContents.send('event', e); }); hub.team.start();
   const asked = new Map(); hub.on('attention', c => { const n = notify(c, 'Needs your answer'); if (n) asked.set(c.id, n); }); hub.on('answered', c => { asked.get(c.id)?.close(); asked.delete(c.id); });
   hub.on('turn-end', c => { const p = c.projectId && hub.projects.find(x => x.id === c.projectId); if (p?.brief) { try { ticks(p); } catch { /* unreadable just now */ } hub.emit('event', { type: 'board', id: p.id }); } });
@@ -51,11 +52,18 @@ async function start() {
   let stuck = false; win.on('unresponsive', () => { stuck = true; }); win.on('responsive', () => { stuck = false; });
   win.on('close', e => {
     const busy = hub.list().filter(c => c.busy || c.queued); // queued: also what waits to be tried again after the disk was full; the window asks in a card of its own; only a window that hangs cannot
-    if (busy.length && !sure && !win.webContents.isCrashed() && !stuck) { e.preventDefault(); if (win.isMinimized()) win.restore(); win.show(); win.focus(); win.webContents.send('event', { type: 'quit', chats: busy.map(c => ({ title: c.title, helper: !!c.parent })) }); return; }
+    if (busy.length && updates.closing && !updates.force && !win.webContents.isCrashed() && !stuck) return e.preventDefault(); // an update waits until they are done; its own notice says so
+    if (busy.length && !sure && !updates.force && !win.webContents.isCrashed() && !stuck) { e.preventDefault(); if (win.isMinimized()) win.restore(); win.show(); win.focus(); win.webContents.send('event', { type: 'quit', chats: busy.map(c => ({ title: c.title, helper: !!c.parent })) }); return; }
     if (!win.isMaximized() && !win.isMinimized()) hub.store.data.settings.bounds = win.getBounds();
   });
   await win.loadFile(path.join(__dirname, '..', 'ui', 'index.html')); setTimeout(() => { if (win && !win.isDestroyed() && !win.isVisible() && !win.isMinimized()) win.show(); }, 5000); // also when nothing was painted yet, as behind a locked screen
-  win.on('session-end', () => { hub.crash.ending = true; }); wake(DATA, hub, hub.computers); hub.crash.start().catch(e => console.error(e));
+  win.on('session-end', () => { hub.crash.ending = true; }); wake(DATA, hub, hub.computers); updates.start(); hub.crash.start().catch(e => console.error(e));
+}
+// A test run asks GitHub nothing; it may name a server of its own in UNIROOF_UPDATES.
+function newVersions() {
+  const own = process.env.UNIROOF_DATA, test = own && process.env.UNIROOF_UPDATES; const none = { closing: false, view: () => ({ state: 'none', now: VERSION }), start() {}, check: async () => none.view(), get: async () => {}, restart: async () => {}, cancel() {}, seen() {}, set() {}, page: 'https://github.com/SimonAchton/uniroof/releases' }; if (!app.isPackaged && !test) return none;
+  return new Updates({ data: DATA, version: VERSION, folder: path.dirname(process.execPath), can: WIN && process.arch === 'x64' && app.isPackaged, on: () => (!own || !!test) && hub.store.data.settings.updates !== false, claude: () => program.ready, cleaned: () => program.tidy(), tell: v => hub.emit('event', { type: 'update', ...v }),
+    busy: () => hub.list().filter(c => c.busy || c.queued).length + (hub.computers.host?.worker.running().length || 0), ...(test ? { source: { ask: test + '/latest', files: test + '/' }, extra: ['-Data', DATA, '-Port', String(process.env.UNIROOF_PORT || 47616), '-FreeGB', '0.5'] } : {}) });
 }
 // Right after a start the network may not be there yet. The names are those of the services the chats use anyway; one is enough.
 const online = async () => net.isOnline() && Promise.any(['api.anthropic.com', 'chatgpt.com'].map(h => dns.lookup(h))).then(() => true, () => false);
@@ -125,7 +133,7 @@ const API = {
     if (hub.chats.some(c => c.provider === id && hub.state(c.id).busy)) throw new Error('A chat is still working with this agent. Stop it first.');
     hub.providers[id]?.closeAll(); s.custom = s.custom.filter(c => c.id !== id); s.on = s.on.filter(x => x !== id); return toldAgents();
   },
-  init: () => ({ window: state(win), agents: agentList(), chats: hub.list(), projects: hub.projects, groups: hub.groups, settings: hub.store.data.settings, home: folder(), crash: hub.crash.view() }), crashGo: yes => hub.crash.go(!!yes),
+  init: () => ({ window: state(win), agents: agentList(), chats: hub.list(), projects: hub.projects, groups: hub.groups, settings: hub.store.data.settings, home: folder(), crash: hub.crash.view(), update: updates.view() }), crashGo: yes => hub.crash.go(!!yes),
   setting: (k, v) => { hub.store.data.settings[k] = v; hub.store.save(); if (k === 'theme') nativeTheme.themeSource = v; },
   items: id => { hub.chat(id); return hub.items(id); },
   create: o => { // from: a chat this one starts out of, so it works in the same place
@@ -175,6 +183,7 @@ const API = {
   status: p => provider(p).status(), models: p => provider(p).models(),
   accounts: p => provider(p).list(), account: (p, id) => provider(p).look(id), useAccount: (p, id, all) => provider(p).use(id, all), goOn: ids => hub.goOn(ids), nameAccount: (p, id, name) => provider(p).rename(id, name), removeAccount: (p, id) => provider(p).remove(id), addAccount: async p => provider(p).add(external, await way(p)), cancelSignIn: p => provider(p).cancelSignIn(),
   signIn: async (p, id) => provider(p).signIn(id || provider(p).active, external, await way(p)),
+  updateLook: () => updates.check(), updateGet: () => { updates.get(); }, updateGo: now => { updates.restart(!!now); }, updateStop: () => updates.cancel(), updateSeen: () => updates.seen(), updatePage: () => external(updates.page), updates: on => { API.setting('updates', !!on); if (on) return updates.check(); if (['available', 'ready'].includes(updates.view().state)) updates.set({ state: 'none' }); return updates.view(); },
   getClaude: async () => { await program.fetch(mb => hub.emit('event', { type: 'fetching', mb })); hub.router.signedIn = {}; },
   history: () => hub.handover.history(), bringIn: (h, link, projectId) => hub.handover.bringIn(h, link, projectId),
   readHistory: h => provider(h.provider).readHistory(h, true), search: (q, where) => search(hub, index, q, where),

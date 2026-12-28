@@ -573,6 +573,15 @@ dialog input.code::placeholder { text-transform: none; letter-spacing: 0; }
 #inuse[hidden] { display: none; }
 #inuse > span { flex: 1; min-width: 0; display: flex; flex-direction: column; font-size: 12.5px; }
 #inuse small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--soft); }
+#update { position: relative; overflow: hidden; display: flex; align-items: center; gap: 8px; background: color-mix(in srgb, var(--blue) 14%, transparent); border-radius: 14px; corner-shape: superellipse(1.4); padding: 8px 10px; margin: 6px 0; flex: none; }
+#update[hidden] { display: none; }
+#update > span { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; font-size: 12.5px; }
+#update small { color: var(--soft); overflow-wrap: anywhere; }
+#update small.err { color: var(--bad); }
+#update .icon { width: 18px; height: 18px; color: var(--blue); flex: none; }
+#update .news { padding: 0; font-size: inherit; color: inherit; text-align: left; text-decoration: underline; text-underline-offset: 2px; }
+#update .bar { position: absolute; left: 0; bottom: 0; height: 2px; background: var(--blue); transition: width .3s; }
+.version .look { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
 #inuse .icon { width: 18px; height: 18px; color: var(--blue); flex: none; }
 .shots { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; margin: 10px 0; }
 .shots figure { margin: 0; } .shots img { width: 100%; border-radius: 10px; display: block; } .shots figcaption { font-size: 12px; color: var(--soft); margin-top: 4px; }

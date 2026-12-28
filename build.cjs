@@ -11,7 +11,7 @@ require('./src/panes/terminal.cjs').ready();
 const skip = [/^\/(dist[^/]*|test|docs|schema|build\.cjs|tools-icons\.cjs)($|\/)/, /^\/\.git/, /\.pdb$/, /\.map$/, /^\/node_modules\/lucide-static\/(?!icons)/, /^\/node_modules\/node-pty\/(third_party|deps|src)/,
   // Terminal: ready-made parts for Windows and macOS, compiled by npm on Linux.
   WIN || MAC ? /^\/node_modules\/node-pty\/build/ : /^\/node_modules\/node-pty\/(prebuilds|build\/(?!Release($|\/(pty\.node)?$)))/, ...(WIN || MAC ? [new RegExp(`^/node_modules/node-pty/prebuilds/(?!${platform}-${arch})`)] : []),
-  ...(WIN ? [] : [/^\/node_modules\/(koffi|@koromix)($|\/)/]), ...(share ? [/^\/node_modules\/@anthropic-ai\/claude-agent-sdk/, /^\/node_modules\/lucide-static/, /^\/swap($|\/)/] : [])]; // koffi only talks to Windows
+  ...(WIN ? [] : [/^\/node_modules\/(koffi|@koromix)($|\/)/]), ...(share ? [/^\/node_modules\/@anthropic-ai\/claude-agent-sdk/, /^\/node_modules\/lucide-static/] : [])]; // koffi only talks to Windows
 // What macOS shows when a chat first needs one of these.
 const why = 'A chat needs this to work with files you asked it to use.';
 const mac = { icon: path.join(__dirname, 'ui', 'icon.icns'), appBundleId: 'io.github.simonachton.uniroof', appCategoryType: 'public.app-category.developer-tools', darwinDarkModeSupport: true,
@@ -33,14 +33,15 @@ if (process.argv[2] === 'swap') { const t = setInterval(() => { if (swap()) clea
   const { packager } = await import('@electron/packager'); const t = Date.now(); const to = out || (share ? path.join(dist, 'share') : making); if (!share && !out) fs.rmSync(making, { recursive: true, force: true });
   const [made] = await packager({ dir: __dirname, out: to, name: 'Uniroof', platform, arch, overwrite: true, prune: true, asar: false, quiet: true, ignore: skip, afterCopy: [({ buildPath }) => fs.writeFileSync(path.join(buildPath, 'build.json'), JSON.stringify({ build }))],
     ...(MAC ? mac : WIN ? { icon: path.join(__dirname, 'ui', 'icon.ico'), win32metadata: { CompanyName: 'Uniroof', FileDescription: 'Uniroof', ProductName: 'Uniroof' } } : { executableName: 'uniroof' }) });
-  if (WIN && out) { // the list that swap/swap.ps1 checks the folder against before it takes the place of the one in use
+  const list = () => { // the list that swap/swap.ps1 checks the folder against before it takes the place of the one in use
     const all = fs.readdirSync(made, { recursive: true, withFileTypes: true }).filter(e => e.isFile()).map(e => path.relative(made, path.join(e.parentPath, e.name)).replaceAll('\\', '/')).sort(); const text = all.map(f => `${createHash('sha256').update(fs.readFileSync(path.join(made, f))).digest('hex')} ${f}\n`).join(''); fs.writeFileSync(path.join(made, LIST), text); console.log('version', build, '\nlist', createHash('sha256').update(text).digest('hex'));
-  }
+  };
+  if (WIN && out) list();
   if (share) {
     const lock = require('./package-lock.json').packages; const parts = [SDK, SDK + '-win32-x64'].map(name => { const p = lock['node_modules/' + name]; if (!/^https:\/\/registry\.npmjs\.org\/@anthropic-ai\//.test(p.resolved) || !/^sha512-/.test(p.integrity)) throw new Error('No official address for ' + name); return { name, version: p.version, url: p.resolved, integrity: p.integrity }; });
     fs.writeFileSync(path.join(made, 'resources', 'app', 'claude-program.json'), JSON.stringify({ version: parts[1].version, parts }, null, 2));
     for (const p of parts) fs.rmSync(path.join(made, 'resources', 'app', 'node_modules', p.name), { recursive: true, force: true }); // empty by now
-    const zip = path.join(to, `Uniroof-${require('./package.json').version}-windows-x64.zip`); fs.rmSync(zip, { force: true });
+    list(); const zip = path.join(to, `Uniroof-${require('./package.json').version}-windows-x64.zip`); fs.rmSync(zip, { force: true });
     execFileSync(path.join(process.env.SystemRoot, 'System32', 'tar.exe'), ['-a', '-cf', zip, '-C', to, path.basename(made)]);
     console.log(zip, Math.round(fs.statSync(zip).size / 1e6) + ' MB', 'sha256', createHash('sha256').update(fs.readFileSync(zip)).digest('hex'));
   }

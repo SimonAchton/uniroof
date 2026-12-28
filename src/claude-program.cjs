@@ -15,15 +15,16 @@ class Program {
   check() { if (!this.ready) throw Object.assign(new Error('Claude runs in Anthropic’s own program, which is not on this computer yet.'), { code: 'missing-claude' }); }
   async sdk() { this.check(); return this.lib ||= import(pathToFileURL(path.join(this.dir, LIB, 'sdk.mjs')).href); }
 
-  fetch(tell = () => {}) { return this.busy ||= this.get(tell).finally(() => { this.busy = null; }); }
-  async get(tell) {
+  // keep: fetched ahead for a new version of Uniroof, so the one in use stays
+  fetch(tell = () => {}, o = {}) { return this.busy ||= this.get(tell, o).finally(() => { this.busy = null; }); }
+  async get(tell, { keep, signal }) {
     if (this.ready) return; if (!this.plan) throw new Error('This copy of Uniroof is damaged. Download it again.');
     const final = path.dirname(this.dir); const tmp = path.join(this.base, 'new-' + process.pid); fs.rmSync(tmp, { recursive: true, force: true }); fs.mkdirSync(tmp, { recursive: true });
     try {
       let had = 0;
       for (const p of this.plan.parts) {
         const file = path.join(tmp, 'part.tgz'); const hash = createHash('sha512'); const out = fs.createWriteStream(file);
-        const r = await fetch(p.url).catch(() => { throw new Error('Anthropic’s npm page could not be reached. Check the internet connection and try again.'); }); if (!r.ok) throw new Error(`The download did not start (${r.status}).`);
+        const r = await fetch(p.url, { signal }).catch(() => { throw new Error('Anthropic’s npm page could not be reached. Check the internet connection and try again.'); }); if (!r.ok) throw new Error(`The download did not start (${r.status}).`);
         for await (const b of r.body) { hash.update(b); had += b.length; if (!out.write(b)) await once(out, 'drain'); tell(Math.round(had / 1e6)); }
         await new Promise((ok, bad) => { out.once('error', bad); out.end(ok); });
         if ('sha512-' + hash.digest('base64') !== p.integrity) throw new Error('The downloaded file is not the one Anthropic published, so it was thrown away. Try again.');
@@ -34,7 +35,8 @@ class Program {
       fs.cpSync(path.join(this.app, 'node_modules', 'zod'), path.join(tmp, 'node_modules', 'zod'), { recursive: true }); // the one other package the library needs
       fs.rmSync(final, { recursive: true, force: true }); fs.renameSync(tmp, final);
     } finally { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); }
-    for (const d of fs.readdirSync(this.base)) if (/^claude-/.test(d) && path.join(this.base, d) !== final) fs.rm(path.join(this.base, d), { recursive: true, force: true }, () => {}); // older versions
+    if (!keep) this.tidy();
   }
+  tidy() { if (this.plan && this.ready) for (const d of fs.readdirSync(this.base)) if (/^claude-/.test(d) && d !== 'claude-' + this.plan.version) fs.rm(path.join(this.base, d), { recursive: true, force: true }, () => {}); } // older versions
 }
 module.exports = { Program };
