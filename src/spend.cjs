@@ -136,7 +136,7 @@ class Spend {
     } };
     take(this.here(pid), '', c => this.title(c)); for (const x of places) if (away[x.id]) take(away[x.id].rows, x.name, c => away[x.id].titles[c] || 'A chat', away[x.id].names);
     const out = Object.values(ais).sort((a, b) => a.ai < b.ai ? -1 : 1).map(a => { const by = a.unknown.size ? 'weight' : 'cost'; const total = Math.max([...a.kinds.values()].reduce((s, k) => s + k[by], 0), 1e-9); const tidy = l => [...l].map(x => ({ ...x, total: sum(x.t), share: x[by] / total })).sort((x, y) => y.share - x.share);
-      return { ai: a.ai, t: a.t, total: sum(a.t), n: a.n, cost: a.cost, by, unknown: [...a.unknown], models: tidy(a.models.values()), kinds: tidy(a.kinds.values()).map(k => ({ ...k, chats: tidy(k.chats.values()).slice(0, 60) })) }; });
+      return { ai: a.ai, t: a.t, total: sum(a.t), n: a.n, cost: a.cost, by, unknown: [...a.unknown], models: tidy(a.models.values()), kinds: tidy(a.kinds.values()).map(k => ({ ...k, chats: tidy(k.chats.values()).slice(0, 12), all: k.chats.size })) }; });
     const run = this.runs.get(pid); return { days, ais: out, cost: out.reduce((s, a) => s + a.cost, 0), unknown: out.flatMap(a => a.unknown), prices: { date: prices.DATE, pages: prices.PAGES }, since: this.state.since, kinds: p.kinds || kinds.USUAL, own: !!p.kinds, earlier: { at: this.extra('earlier', pid)?.at || 0, error: this.failed?.[pid], ...(run ? { done: run.done, all: run.all, running: true } : {}) },
       places: places.map(x => ({ id: x.id, name: x.name, online: x.online, at: away[x.id]?.at || 0, old: !!away[x.id]?.old, earlier: away[x.id]?.earlier || {} })) };
   }
