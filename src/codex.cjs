@@ -63,7 +63,7 @@ function mapItem(it) {
 const OWN_TOOLS = ['browser', 'unified-computer-use'].flatMap(n => ['-c', `plugins.${n}@openai-bundled.enabled=false`]);
 const refused = m => m.tool_name === 'apply_patch' ? 'changing ' + [...String(m.tool_input?.command || '').matchAll(/^\*\*\* (?:Add|Update|Delete) File: (.+)$/gm)].map(x => path.basename(x[1])).join(', ') : String(m.tool_input?.command || m.tool_name).replace(/\s+/g, ' ').slice(0, 80);
 class Codex {
-  constructor(hub, peer, account = { id: 'main' }) { this.hub = hub; this.account = account; this.peer = peer; this.waiting = new Map(); this.threads = new Map(); this.parents = new Map(); this.quicks = new Map(); this.names = new Map(); this.skills = new Map(); this.seq = 0; this.outdated = new Set(); this.bare = new Set(); }
+  constructor(hub, peer, account = { id: 'main' }) { this.hub = hub; this.account = account; this.peer = peer; this.waiting = new Map(); this.threads = new Map(); this.parents = new Map(); this.quicks = new Map(); this.names = new Map(); this.skills = new Map(); this.seq = 0; this.outdated = new Set(); this.bare = new Set(); this.helpers = new Map(); this.using = new Map(); }
   used(s) { if (s.limitId && s.limitId !== (this.limitId ||= s.limitId)) return; this.usage = usage.gpt(s, this.usage); this.hub.emit('event', { type: 'usage', provider: 'gpt', account: this.account.id, usage: this.usage }); } // other buckets are for single models
 
   start() { return this.ready ||= this.boot().catch(e => { this.ready = null; throw e; }); }
@@ -102,11 +102,12 @@ class Codex {
     if (m.method === 'account/rateLimits/updated') { this.used(p.rateLimits); return; }
     if (m.method === 'account/login/completed') { this.login?.(p); return; }
     if (m.method === 'thread/started' && p.thread.parentThreadId) { this.parents.set(p.thread.id, p.thread.parentThreadId); this.names.set(p.thread.id, p.thread.agentNickname || p.thread.agentRole || 'Helper agent'); return; }
+    if (m.method === 'thread/settings/updated' || m.method === 'model/rerouted') this.using.set(p.threadId, p.threadSettings?.model || p.toModel); // the model it really uses
     if (this.parents.has(p.threadId)) { // a helper agent GPT started itself
-      let top = p.threadId; while (this.parents.has(top) && !this.threads.has(top)) top = this.parents.get(top); const o = this.threads.get(top)?.chatId; if (!o) return;
+      let top = p.threadId; while (this.parents.has(top) && !this.threads.has(top)) top = this.parents.get(top); const o = this.threads.get(top)?.chatId; if (!o) return; this.spent(m, p, this.helpers, o, this.threads.get(top));
       if (m.method === 'turn/started') this.hub.agent(o, p.threadId, { name: this.names.get(p.threadId) || 'Helper agent' }); else if (m.method === 'turn/completed') this.hub.agent(o, p.threadId, null); return;
     }
-    const t = this.threads.get(p.threadId); if (!t) return; const id = t.chatId;
+    const t = this.threads.get(p.threadId); if (!t) return; const id = t.chatId; this.spent(m, p, this.threads, id);
     switch (m.method) {
       case 'turn/started': t.turnId = p.turn.id; if (t.stopWanted) this.interrupt(p.threadId, t); break;
       case 'item/agentMessage/delta': this.hub.delta(id, p.itemId, 'assistant', p.delta); break;
@@ -131,6 +132,12 @@ class Codex {
         break;
       }
     }
+  }
+
+  // For the usage of the project. Helper agents are kept in a list of their own; what comes for another turn than the running one was used before.
+  spent(m, p, list, id, top) {
+    const u = this.hub.spend; if (!u) return; let t = list.get(p.threadId); if (!t) list.set(p.threadId, t = {}); if (m.method === 'turn/started' && top) t.turnId = p.turn.id; if (m.method === 'item/completed') { const i = p.item; u.gptItem(t, i); if (i.model) for (const x of i.receiverThreadIds || [i.agentThreadId]) if (x && !this.using.has(x)) this.using.set(x, i.model); } if (m.method !== 'thread/tokenUsage/updated') return;
+    const c = this.hub.chat(id); u.gpt(c, t, p.tokenUsage, { sub: top && p.threadId, model: this.using.get(p.threadId) || t.model || top?.model || c.activeModel, idle: p.turnId !== t.turnId });
   }
 
   // Things Codex asks of us: approvals, questions, tool confirmations.
@@ -213,7 +220,7 @@ class Codex {
     if (!a.account && a.requiresOpenaiAuth) throw coded('GPT is not signed in yet.', 'signin-gpt');
     const want = await this.allowed(chat, job.run || { model: chat.model, effort: chat.effort }); const list = this.modelList ||= await this.models().catch(() => null); const m = list?.find(x => want.model ? x.id === want.model : x.isDefault);
     const model = want.model || m?.id; const effort = want.effort || m?.defaultEffort; // both named every time: Codex keeps the previous values otherwise
-    const t = await this.attach(chat, want); t.stopWanted = false; const images = []; let text = job.text;
+    const t = await this.attach(chat, want); if (model) t.model = model; t.stopWanted = false; const images = []; let text = job.text;
     const skill = job.skill && { type: 'skill', name: job.skill.name, path: job.skill.path }; if (skill) text = text.replace(/^\//, '$');
     for (const f of job.files) if (IMAGE.test(f.path)) images.push({ type: 'localImage', path: f.path }); else text += attached(f.path);
     await new Promise((resolve, reject) => {

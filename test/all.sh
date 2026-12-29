@@ -6,6 +6,7 @@ O="$1"; shift; mkdir -p "$O"; T="${*:-logic panes look chat project tools files 
 for n in $T; do case $n in
   look|chat|project|tools|cards|copy|files|accounts|dots|context|motion|agents|select|shape|colors|lan|pictures) rm -f "$O/$n.txt"; timeout $((160 * X)) "$E" test/ui-$n.cjs "$O" >"$O/$n.log" 2>&1 & ;;
   nolimitui) rm -f "$O/$n.txt"; timeout $((100 * X)) "$E" test/ui-nolimit.cjs "$O" >"$O/$n.log" 2>&1 & ;;
+  spendui) rm -f "$O/$n.txt"; timeout $((100 * X)) "$E" test/ui-spend.cjs "$O" >"$O/$n.log" 2>&1 & ;;
   clipui) rm -f "$O/$n.txt"; timeout $((180 * X)) "$E" test/ui-clip.cjs "$O" >"$O/$n.log" 2>&1 & ;;
   remote) rm -f "$O/$n.txt"; timeout $((260 * X)) "$E" test/ui-remote.cjs "$O" >"$O/$n.log" 2>&1 & ;;
   boardui) rm -f "$O/$n.txt"; timeout $((110 * X)) "$E" test/ui-board.cjs "$O" >"$O/$n.log" 2>&1 & ;;

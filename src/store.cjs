@@ -31,4 +31,4 @@ class Store {
   write(id, items) { const f = this.itemsFile(id); fs.writeFileSync(f + '.tmp', items.map(i => JSON.stringify(i) + '\n').join('')); fs.renameSync(f + '.tmp', f); }
   removeItems(id) { fs.rmSync(this.itemsFile(id), { force: true }); }
 }
-module.exports = { Store };
+module.exports = { Store, half };

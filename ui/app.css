@@ -463,7 +463,7 @@ em { font-style: normal; font-size: 12px; font-variant-numeric: tabular-nums; fl
 .views { font-variant-numeric: tabular-nums; grid-auto-columns: max-content; }
 @container (max-width: 600px) { .views .gauge, .addchats { display: none; } }
 @container (max-width: 380px) { .views .num { display: none; } .views button { padding: 3px 7px; } #head h1 { min-width: 36px; } #head > .grow { display: none; } }
-@container (max-width: 260px) { #head h1:has(~ .views) { display: none; } } /* the list beside it still shows the name */
+@container (max-width: 260px) { #head h1:has(~ .views) { display: none; } #head:has(.views) { gap: 3px; } .views button { padding: 3px 4px; font-size: 11.5px; } #head .views ~ .ico { padding-inline: 2px; width: auto; } } /* the list beside it still shows the name */
 .views button { display: flex; align-items: center; justify-content: center; gap: 7px; }
 .views .num { color: var(--soft); font-weight: 400; }
 .gauge { display: block; width: 44px; height: 5px; border-radius: 3px; background: var(--fill2); overflow: hidden; flex: none; }
@@ -595,3 +595,16 @@ dialog input.code::placeholder { text-transform: none; letter-spacing: 0; }
 #nolimit[hidden] { display: none; } #nolimit span { flex: 1; min-width: 0; } #nolimit b { font-weight: 600; } #nolimit svg { color: var(--soft); flex: none; }
 .peers .ever { margin: 4px 0 8px; } .peers [role=radio][aria-checked=true].btn { box-shadow: inset 0 0 0 1.5px var(--blueFill); } .peers .hours { margin-top: 4px; }
 .arow input[type=text] { margin-top: 5px; width: 100%; }
+
+/* what a project used: ui/spend.js */
+.link { padding: 0; color: var(--blue); border-radius: 4px; text-align: left; font: inherit; } .link:hover { background: none; text-decoration: underline; }
+.spend .sums { display: flex; flex-wrap: wrap; gap: 6px 34px; margin: 2px 0; } .sums b { display: block; font-size: 24px; font-weight: 600; letter-spacing: -.01em; } .sums small { color: var(--soft); }
+.spend h3 { display: flex; align-items: center; gap: 8px; } .spend header .soft { font-size: 13px; font-variant-numeric: tabular-nums; }
+.kinds { display: grid; } .kind { min-width: 0; } .kind > summary { display: flex; align-items: center; gap: 10px; width: auto; max-width: none; padding: 5px 8px; margin: 0 -8px; border-radius: 9px; font-size: 13px; color: var(--text); }
+.kind .what { flex: 0 0 168px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .kind .len { flex: 1; height: 10px; min-width: 40px; } .kind .len i { display: block; height: 100%; background: var(--who); border-radius: 0 4px 4px 0; }
+.kind .pc { flex: 0 0 62px; text-align: right; font-variant-numeric: tabular-nums; } .kind .cost { flex: 0 0 104px; text-align: right; color: var(--soft); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.kind ul { list-style: none; margin: 0 0 8px; padding: 0 23px 0 12px; } .kind li { display: flex; align-items: baseline; gap: 10px; padding: 3px 0; font-size: 12.5px; } .kind li > :first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .kind li .link { color: var(--text); }
+.models { border-top: .5px solid var(--line); padding-top: 6px; } .models .what { flex: 1; color: var(--soft); } .wide { overflow-x: auto; } .models table { width: 100%; border-collapse: collapse; font-size: 12.5px; font-variant-numeric: tabular-nums; white-space: nowrap; } .models :is(th, td) { text-align: right; padding: 5px 0 5px 14px; font-weight: 400; } .models th:first-child { text-align: left; padding-left: 0; } .models thead th { color: var(--soft); } .models :is(tbody, tfoot) tr { border-top: .5px solid var(--line); } .models tfoot :is(th, td) { font-weight: 600; }
+#boardIn { container-type: inline-size; } @container (max-width: 560px) { .spend > header { flex-wrap: wrap; } .kind > summary, .kind li { gap: 7px; } .kind .what { flex-basis: 130px; } .kind .pc { flex-basis: 42px; } .kind .cost { flex-basis: 84px; } }
+#boardIn .under { display: block; color: var(--soft); } .part > .go { justify-content: flex-start; margin: 0; }
+.kindlist { display: grid; max-height: 46vh; overflow: hidden auto; margin: 0 -6px 10px; padding: 0 6px; } .kindlist details { border-top: .5px solid var(--line); } .kindlist summary { width: auto; max-width: none; padding: 7px 2px; margin: 0; } .kindlist summary span { flex: 1; } .kindlist label { display: grid; gap: 3px; font-size: 12.5px; color: var(--soft); margin: 0 2px 9px; } .kindlist .go { margin: 0 2px 10px; }

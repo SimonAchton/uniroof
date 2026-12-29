@@ -12,7 +12,7 @@ const PORT = 47616; const FIND = 47615; const VERSION = 1; const WIN = process.p
 const hash = b => crypto.createHash('sha256').update(b).digest('hex'); const sleep = ms => new Promise(r => setTimeout(r, ms));
 const fail = (code, message) => Object.assign(new Error(message), { status: code });
 // How long things wait, in milliseconds. A weak Wi-Fi line has gaps of minutes, so what may be repeated is repeated quietly: after 3 s, later every 30 s.
-const T = { first: 3000, most: 30000, reach: 7000, answer: 40000, alive: 15000, wait: 300000, call: 60000, soon: 45000, start: 600000, after: 900000, meet: 180000, copy: 600000, still: 60000, keep: 3600000, end: 10000, known: 47 * 36e5 };
+const T = { first: 3000, most: 30000, reach: 7000, answer: 40000, alive: 15000, wait: 300000, call: 60000, soon: 45000, start: 600000, after: 900000, meet: 180000, copy: 600000, still: 60000, keep: 3600000, end: 10000, usage: 300000, known: 47 * 36e5 };
 // The line failed, not the request: no answer came, so nothing is known about the other side. A file that cannot be read here is not such a case.
 const broken = e => !e.status && /^(away|other|slow|cut|closed|ECONN\w*|EPIPE|ETIMEDOUT|ENET\w*|EHOST\w*|ENOTFOUND|EAI_AGAIN|EADDRNOTAVAIL|EPROTO|ERR_STREAM_PREMATURE_CLOSE|ERR_SSL\w*|ERR_TLS\w*)$/.test(e.code || '');
 // Long work on many files lets other things in between, at least every 20 ms: await rest() in its loop.

@@ -35,7 +35,7 @@ class Team {
   // o: { id: computer, use, project: a project there that has the files already }. Without one it gets a folder of its own in the shared folder.
   add(pid, o) { const c = this.computers.get(o.id); return this.change(pid, (t, p) => { if (t.places.some(x => x.id === c.id)) throw new Error(`${c.name} is already part of this project.`); t.places.push({ id: c.id, use: String(o.use || '').trim().slice(0, 200), ...(o.project ? { project: o.project, own: true } : { folder: fine(p.name) }) }); }); }
   use(pid, id, text) { return this.change(pid, t => { const v = String(text || '').trim().slice(0, 200); if (!id) t.here = v; else { const x = t.places.find(x => x.id === id); if (!x) throw new Error('That computer is not part of this project.'); x.use = v; } }); }
-  drop(pid, id) { for (const j of this.jobs()) if (j.project === pid && j.computer === id) this.close(j); return this.change(pid, t => { t.places = t.places.filter(x => x.id !== id); }); } // its chats and files stay there
+  drop(pid, id) { this.hub.spend?.drop(pid, id); for (const j of this.jobs()) if (j.project === pid && j.computer === id) this.close(j); return this.change(pid, t => { t.places = t.places.filter(x => x.id !== id); }); } // its chats and files stay there
   forget(id) { for (const p of this.hub.projects) if (this.places(p.id).some(x => x.id === id)) this.drop(p.id, id); }
   async projects(id) { const k = this.conn(id); k.held = true; try { await this.reach(k, 0); return await this.call(k, 'teamProjects'); } finally { k.held = false; setTimeout(() => this.check(), 60000).unref?.(); } } // the line stays a minute, for the choice
 
@@ -79,16 +79,23 @@ class Team {
     if (m.type === 'peers') { for (const [pid, w] of k.with) { const p = w.project === m.project && this.hub.projects.find(p => p.id === pid); if (p) this.hub.peersFromAway(p, k.id, { open: m.open }); } return; } // the user there turned the limit off or on
     for (const [pid, w] of k.with) {
       if (m.type === 'removed') { w.chats.delete(m.id); for (const j of this.jobs()) if (j.far === m.id && j.computer === k.id) this.result(j, { state: 'missing' }); } if (m.type === 'project-removed' && w.project === m.id) { k.with.delete(pid); k.bad.set(pid, 'The project was removed there.'); }
-      if (m.type === 'chat') { const was = w.chats.get(m.chat.id); if (m.chat.projectId !== w.project) w.chats.delete(m.chat.id); else { w.chats.set(m.chat.id, m.chat); if (was?.busy && !m.chat.busy) this.later(pid, k.id); } }
+      if (m.type === 'chat') { const was = w.chats.get(m.chat.id); if (m.chat.projectId !== w.project) w.chats.delete(m.chat.id); else { w.chats.set(m.chat.id, m.chat); if (was?.busy && !m.chat.busy) { this.later(pid, k.id); this.spend(pid); } } }
     } this.tell();
   }
   async joinAll(k, again) { for (const p of this.hub.projects) for (const x of p.team?.places || []) if (x.id === k.id && (again || !k.with.has(p.id))) await this.join(k, p, x).catch(e => { k.bad.set(p.id, e.message); this.tell(); }); }
   async join(k, p, x) {
     const r = await this.call(k, 'joinProject', { id: x.project, name: p.name, folder: x.folder, own: !!x.own, key: p.id, peers: this.hub.peersFor(p, x.id) }); this.hub.peersFromAway(p, x.id, r.peers); k.bad.delete(p.id); k.with.set(p.id, { project: r.id, chats: new Map(r.chats.map(c => [c.id, c])) });
-    const now = this.places(p.id).find(y => y.id === x.id); if (now && (now.project !== r.id || !now.own && r.place && now.folder !== r.place)) { now.project = r.id; if (!now.own && r.place) x.folder = now.folder = r.place; this.save(); } this.tell(); this.crashed(k, p, r.id).catch(e => { if (e.code !== 'lost' && !/not possible from another computer/.test(e.message)) console.error(e.message); }); // an older one does not know this
+    const now = this.places(p.id).find(y => y.id === x.id); if (now && (now.project !== r.id || !now.own && r.place && now.folder !== r.place)) { now.project = r.id; if (!now.own && r.place) x.folder = now.folder = r.place; this.save(); } this.tell(); this.spend(p.id); this.crashed(k, p, r.id).catch(e => { if (e.code !== 'lost' && !/not possible from another computer/.test(e.message)) console.error(e.message); }); // an older one does not know this
   }
   // The user changed the limit on messages: the computers that are there now hear of it at once, the others when they connect.
   limit(pid, but) { const p = this.hub.project(pid); for (const x of this.places(pid)) if (x.id !== but) { const k = this.to.get(x.id); if (k?.hello && k.with.has(pid)) this.join(k, p, x).catch(e => console.error(e.message)); } }
+  // What the project used on its other computers. Asked when the user looks, when work there is done and when a computer connects; not more often than every five minutes on its own.
+  async spend(pid, o = {}) {
+    const u = this.hub.spend, p = this.hub.projects.find(p => p.id === pid); if (!u || !p) return; const asked = this.spentAt ||= new Map(); await Promise.all(this.places(pid).map(async x => {
+      const k = this.to.get(x.id), at = `${pid} ${x.id}`; if (!k?.hello || !k.with.has(pid) || !o.now && Date.now() - (asked.get(at) || 0) < T.usage) return; asked.set(at, Date.now());
+      try { u.heard(pid, x.id, await this.call(k, 'projectUsage', { project: k.with.get(pid).project, kinds: p.kinds || null, ...(o.earlier ? { earlier: true } : {}) })); } catch (e) { asked.delete(at); if (/not possible from another computer/.test(e.message)) u.heard(pid, x.id, { old: true }); else if (e.code !== 'lost') console.error(e.message); } // an older version does not know this
+    }));
+  }
   // Chats of the project that were cut off there by a crash are named to the manager here.
   async crashed(k, p, project) { const w = this.hub.crash; if (!w?.on) return; const r = await this.call(k, 'stopped', { project }); const done = r && await w.heard(this.name(k.id), short(k.id), p.id, r); if (done) await this.call(k, 'stopped', { project, key: r.key, done }); }
   async ready(p, x) { const k = this.conn(x.id); await this.reach(k); await k.opening; if (!k.with.has(p.id)) await this.join(k, p, x); return k; }

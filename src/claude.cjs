@@ -85,10 +85,11 @@ class Claude {
   async pump(chat, run) {
     let failure = null;
     try { for await (const m of run.q) this.message(chat, run, m); } catch (e) { failure = e; }
-    run.closed = true; if (this.runs.get(chat.id) === run) this.runs.delete(chat.id);
+    run.closed = true; this.hub.spend?.over(chat, run); if (this.runs.get(chat.id) === run) this.runs.delete(chat.id);
     for (const d of [run.done, run.own]) d?.reject(failure || new Error('Claude stopped unexpectedly.' + (run.stderr ? '\n' + run.stderr : '')));
   }
   message(chat, run, m) {
+    this.hub.spend?.claude(chat, run, m);
     if (m.type === 'system' && m.subtype === 'init') {
       chat.activeModel = m.model;
       if (chat.session !== m.session_id) { run.fresh = !chat.session; run.previous = chat.session; run.fork = chat.forkFrom; chat.session = m.session_id; chat.forkFrom = null; }

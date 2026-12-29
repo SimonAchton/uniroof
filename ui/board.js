@@ -10,23 +10,24 @@ const boardBar = (done, total) => el('span.gauge', {}, el('i', { style: `width:$
 
 function boardTabs(p) {
   const s = briefs.get(p.id)?.s; const tab = (on, name, kids, run) => el('button', { role: 'tab', 'aria-selected': String(on), title: name, onclick: run }, ...kids);
-  const n = el('div.seg.views', { role: 'tablist', 'aria-label': 'View of the project' }, tab(!boardShown(), 'Messages of this project', ['Messages'], () => setBoard(false)), tab(boardShown(), 'Goal, milestones, to-dos, rules and blocks', s?.total ? ['Overview', boardBar(s.done, s.total), el('span.num', {}, `${s.done}/${s.total}`)] : ['Overview'], () => setBoard(true)));
+  const n = el('div.seg.views', { role: 'tablist', 'aria-label': 'View of the project' }, tab(!boardShown(), 'Messages of this project', ['Messages'], () => setBoard(false)), tab(boardShown() && !S.spend, 'Goal, milestones, to-dos, rules and blocks', s?.total ? ['Overview', boardBar(s.done, s.total), el('span.num', {}, `${s.done}/${s.total}`)] : ['Overview'], () => setBoard(true)), S.far ? '' : tab(spendShown(), 'Tokens and what they would cost, by kind of work', ['Usage'], () => setBoard(true, true)));
   const c = briefs.get(p.id); if (p.brief && (!c || Date.now() - c.t > 4000)) { briefs.set(p.id, { s: c?.s, t: Date.now() }); api.call('brief', p.id).then(s => { const was = briefs.get(p.id)?.s; briefs.set(p.id, { s, t: Date.now() }); if (S.proj === p.id && (was?.done !== s?.done || was?.total !== s?.total)) drawHead(); }, () => {}); }
   return n;
 }
-function setBoard(on) { S.board = on ? S.proj : null; show(); if (on) { loadBoard(); $('board').scrollTop = 0; enter($('boardIn')); } }
+function setBoard(on, usage = false) { S.board = on ? S.proj : null; S.spend = usage; show(); if (on) { loadBoard(); $('board').scrollTop = 0; enter($('boardIn')); } }
 async function loadBoard() {
+  if (spendShown()) return loadSpend();
   const id = S.proj; const p = project(); if (!p) return; if (!p.brief) { boards.set(id, null); return drawBoard(); }
   const b = await api.call('board', id).catch(e => { toast(e.message); return undefined; }); if (b === undefined) return; boards.set(id, b); if (b) briefs.set(id, { s: { dir: b.dir, total: b.total, done: b.done }, t: Date.now() });
   if (S.proj === id) { drawHead(); if (boardShown()) drawBoard(); }
 }
 // Something in the brief may have changed: a chat ended its turn, or the window came back to the front.
 function boardChanged(id) { if (S.proj !== id || !boardShown()) { briefs.delete(id); if (S.proj === id) drawHead(); return; } clearTimeout(boardSoon); boardSoon = setTimeout(loadBoard, 250); }
-addEventListener('focus', () => { if (boardShown()) boardChanged(S.proj); });
+addEventListener('focus', () => { if (boardShown()) boardChanged(S.proj); }); // the page "Usage" (spend.js) is drawn into the same place
 
 async function boardDo(e) { try { await call('boardEdit', S.proj, e); } finally { await loadBoard(); } }
 function drawBoard() {
-  const on = boardShown(); for (const id of ['scroll', 'float', 'dock']) $(id).hidden = on; $('board').hidden = !on; if (!on) return;
+  const on = boardShown(); for (const id of ['scroll', 'float', 'dock']) $(id).hidden = on; $('board').hidden = !on; if (!on) return; $('board').ariaLabel = spendShown() ? 'Usage of the project' : 'Overview of the project'; if (spendShown()) return drawSpend();
   const a = document.activeElement; if (a?.closest('#board') && a.matches('input') && a.value && !a.disabled) { boardStale = true; return; } // someone is typing here: drawn again when they are done
   boardAdding ||= a?.closest('#board') && a.dataset.add || null; boardStale = false; const p = project(); const b = boards.get(p.id); const edit = can('chats', 'full'); const y = $('board').scrollTop; const add = boardAdding; boardAdding = null;
   $('boardIn').replaceChildren(...some([goalPart(p, b, edit), chatsPart(p), b === undefined && p.brief ? null : b ? [stonesPart(b, edit), todoPart(b, edit)] : startPart(p, edit), b ? rulesPart(b, edit) : null, blocksPart(p, edit), b ? [mapPart(p, b, edit), memoryPart(b), briefPart(p, b, edit)] : null]).flat());

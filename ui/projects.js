@@ -7,7 +7,7 @@ const everyone = pid => [...S.chats.values()].filter(c => c.projectId === pid);
 const inFeed = i => !i.old && (['user', 'sent', 'ask', 'error', 'blocked', 'picture'].includes(i.kind) || (i.kind === 'assistant' && i.final));
 
 async function openProject(id) {
-  S.preview = null; S.cur = null; if (S.board !== id) S.board = null; S.proj = id; S.shown = 150; const items = await call('feed', id); if (S.proj !== id) return; S.items = items;
+  S.preview = null; S.cur = null; if (S.board !== id) { S.board = null; S.spend = false; } S.proj = id; S.shown = 150; const items = await call('feed', id); if (S.proj !== id) return; S.items = items;
   api.call('setting', 'last', { project: id }); show(); if (boardShown()) loadBoard();
 }
 function drawProjectHead() {
@@ -92,7 +92,8 @@ function projectMenu(e, p) {
   e.preventDefault(); const at = e.currentTarget; if (!can('chats', 'use')) return; const all = can('chats', 'full');
   menu(at, [
     { name: 'New chat in this project', run: () => create(p.id) }, all ? { name: 'Add chats you already have', run: () => addChats(p) } : null,
-    { name: 'Overview', note: p.brief ? 'Goal, milestones, to-dos, rules, blocks' : 'Keep track of it, and set blocks', run: () => S.proj === p.id ? setBoard(true) : (S.board = p.id, openProject(p.id)) },
+    { name: 'Overview', note: p.brief ? 'Goal, milestones, to-dos, rules, blocks' : 'Keep track of it, and set blocks', run: () => S.proj === p.id ? setBoard(true) : (S.board = p.id, S.spend = false, openProject(p.id)) },
+    S.far ? null : { name: 'Usage', note: 'Tokens, what they would cost, and what they went to', run: () => S.proj === p.id ? setBoard(true, true) : (S.board = p.id, S.spend = true, openProject(p.id)) },
     all && !S.far ? { name: 'Computers…', note: teamOf(p.id).length ? `This one and ${teamOf(p.id).map(x => x.name).join(', ')}` : 'Work on it with more than one', run: () => teamCard(p) } : null, all ? { name: 'Access…', note: projectMode(p).name, run: () => projectModeMenu(at, p) } : null,
     { name: 'Rename', run: () => dialogBox('Rename project', '', p.name, 'Rename', v => v && call('updateProject', p.id, { name: v })) }, { name: p.pinned ? 'Unpin' : 'Pin to top', run: () => call('updateProject', p.id, { pinned: !p.pinned }) }, all ? { name: 'Folders…', note: folderNote(p), run: () => folderMenu(at, p, true) } : null,
     all && !S.far ? { name: 'Messages without you…', note: openNow(p) ? `No limit ${openEnd(openNow(p))}` : `Up to ${peerMax(p)} between its chats${p.peerMax || !p.peerHome ? '' : ', set at your other computer'}`, run: () => peerMenu(p) } : null,

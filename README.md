@@ -22,6 +22,7 @@ A desktop app for Windows, macOS and Linux that puts Claude, GPT and other codin
 - Separate git copies, so chats do not write over each other. Setup and cleanup commands come only from the app's own settings, and removing work that exists nowhere else asks twice.
 - Several accounts per AI. Switch the whole app to another one while chats are working: each finishes its answer and goes on with the new account. A chat or project can also have its own.
 - Usage for both subscriptions, a context meter for each chat, and a count of running agents.
+- What each project used: tokens by kind of work (coding, 3D modelling, communication and more), by chat and by model, with an estimate of what they would cost through the API. It is counted on your computer from the answers that come in anyway, so it uses no tokens.
 - A browser pane, a terminal and a file view, in light and dark.
 - Other coding agents as chats: Gemini, Antigravity, GitHub Copilot, Cursor, Qwen, Goose, OpenCode and any other agent that speaks the [Agent Client Protocol](https://agentclientprotocol.com). Turn them on under the model menu, "Coding agents…".
 
@@ -34,7 +35,9 @@ Take the zip from [Releases](https://github.com/SimonAchton/uniroof/releases), u
 - GPT needs the OpenAI Codex app installed and signed in.
 - Claude runs in Anthropic's own program, which is not in the zip. The app downloads it from Anthropic's npm page when you press Get Claude, and checks that it is the published file. You sign in inside that program, with your Claude subscription or an Anthropic API account.
 
-**New versions:** from 0.2.0 on, Uniroof tells you at the bottom of the chat list when a new version is out. Press Update, then Restart. It waits until no chat is working, keeps your chats, and goes back to the old version by itself if the new one does not start. The old version and a copy of your data stay beside the new ones for three days. For this it asks GitHub for the latest release a few times a day and sends nothing about you; you can turn that off under Usage. On a Mac or Linux the notice opens the download page.
+**New versions:** from 0.3.0 on, Uniroof tells you at the bottom of the chat list when a new version is out. Press Update, then Restart. It waits until no chat is working, keeps your chats, and goes back to the old version by itself if the new one does not start. The old version and a copy of your data stay beside the new ones for three days. For this it asks GitHub for the latest release a few times a day and sends nothing about you; you can turn that off under Usage. On a Mac or Linux the notice opens the download page.
+
+What changed in each version is in [CHANGELOG.md](CHANGELOG.md).
 
 Uniroof is not made or endorsed by Anthropic or OpenAI.
 
@@ -58,7 +61,7 @@ It shows a code. On the computer you work from, open Usage, Computers, press Pai
 
 One project can also run on several computers. Open the project's menu, Computers…, add the paired one and write what each is for, such as "3D models" here and "animation" there. The project manager starts chats on the computer that fits. The files a task needs are copied there, and changed files come back.
 
-Chats that work together may send each other 60 messages before they wait for you. For a project that should go on longer, open its menu, Messages without you…, and set another number. It holds for that project only, and for its chats on all its computers together. Chats cannot change it.
+Chats that work together may send each other 60 messages before they wait for you. For a project that should go on longer, open its menu, Messages without you…, and set another number. It holds for that project only, and for its chats on all its computers together. While you are away, the same window can lift the limit for 4, 8, 12 or 24 hours, a time of your own, or until you turn it off. Chats cannot change either. Every message uses up your plan.
 
 To have an agent on the other computer set it up and test it with you, give it [docs/SECOND_COMPUTER.md](docs/SECOND_COMPUTER.md).
 
