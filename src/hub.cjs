@@ -8,7 +8,7 @@ const MAX_DEPTH = 16;       // longest back-and-forth between chats without the 
 const HOLD = 1000, BACK = 'taken back by the AI: already answered by a rule'; // HOLD: how long a question the AI can take back waits before it is shown
 const RETRY = 10000, WORK = new Set(['assistant', 'tool', 'todo', 'picture', 'thinking', 'ask']); // WORK: what only comes from an AI at work
 const MAX_PEER = 60;        // total chat-to-chat messages since the user last wrote; the user can give a project a limit of its own
-const count = n => Number.isInteger(n) && n >= 1 && n <= 1000;
+const count = n => Number.isInteger(n) && n >= 1 && n <= 5000;
 const MAX_HELPERS = 5;      // helpers one chat may have working at once
 const NAMES = { claude: 'Claude', gpt: 'GPT' };
 const oneLine = (t, n) => { t = (t || '').replace(/\s+/g, ' ').trim(); return t.length > n ? t.slice(0, n - 1).trimEnd() + '…' : t; };
@@ -315,7 +315,7 @@ class Hub extends EventEmitter {
   ownPeers(p) { if (!p || this.peerMax(p) === MAX_PEER) return null; if (!this.peerOwn.has(p.id)) this.peerOwn.set(p.id, { n: 0, away: new Map() }); return this.peerOwn.get(p.id); }
   usedPeers(o, but) { let n = o.n; for (const [k, v] of o.away) if (k !== but) n += v; return n; }
   limitPeers(p, key, n) { const had = this.ownPeers(p); if (n === null) delete p[key]; else p[key] = n; const o = this.ownPeers(p); if (!o) this.peerOwn.delete(p.id); else if (!had) o.n = this.peerCount; } // what was sent before the change still counts
-  setPeerMax(id, n) { const p = this.project(id); if (n !== null && !count(n)) throw new Error('The limit is a whole number from 1 to 1000.'); this.limitPeers(p, 'peerMax', n); return this.saveProject(p); }
+  setPeerMax(id, n) { const p = this.project(id); if (n !== null && !count(n)) throw new Error('The limit is a whole number from 1 to 5000.'); this.limitPeers(p, 'peerMax', n); return this.saveProject(p); }
   // On several computers it is one count for the project: each side says how far it is, along with the work and its answers. A message of the user at the home starts it again there too.
   peersFor(p, id) { const o = this.ownPeers(p); return { max: this.peerMax(p), used: o ? this.usedPeers(o, id) : 0, wrote: this.peerWrote }; }
   peersHere(p) { const o = this.ownPeers(p); return o ? { n: o.n, wrote: this.peerTold.get(p.id) || 0 } : undefined; }
