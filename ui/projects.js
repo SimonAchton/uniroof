@@ -11,7 +11,7 @@ async function openProject(id) {
   api.call('setting', 'last', { project: id }); show(); if (boardShown()) loadBoard();
 }
 function drawProjectHead() {
-  const p = project(); const all = members(p.id); const boss = all.find(c => c.role === 'manager'); const busy = everyone(p.id).some(c => c.busy);
+  drawOpen(); const p = project(); const all = members(p.id); const boss = all.find(c => c.role === 'manager'); const busy = everyone(p.id).some(c => c.busy);
   $('head').className = 'any'; $('head').replaceChildren(...some([
     el('h1', { title: p.name }, p.name), el('span.where', { title: p.cwd }, '\u200e' + p.cwd),
     el('span.grow'), boardTabs(p), busy && can('chats', 'use') ? el('button.btn', { onclick: () => call('stopProject', p.id) }, 'Stop all') : null, can('chats', 'full') ? el('button.btn.addchats', { onclick: () => addChats(p) }, 'Add chats') : null, can('chats', 'use') ? iconBtn('ellipsis', 'Project options', e => projectMenu(e, p)) : null]));
@@ -65,8 +65,28 @@ async function sendToProject(text, files) {
 
 // How many messages the chats may send each other before they wait for the user.
 const peerMax = p => p.peerMax || p.peerHome || 60;
+const openNow = p => { const o = p.peerOpen; return o && !o.off && (!o.until || o.until > Date.now()) ? o : null; }; // no limit for now, see src/no-limit.cjs
+const openSent = o => o.n + Object.values(o.others || {}).reduce((a, b) => a + b, 0);
+const openEnd = o => { const d = new Date(o.until); const t = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); return !o.until ? 'until you turn it off' : `until ${d.toDateString() === new Date().toDateString() ? '' : d.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' }) + ', '}${t}`; };
 function peerMenu(p) {
-  dialogBox('Messages without you', `How many messages the chats of "${p.name}" may send each other, answers included, before they wait for a message from you. Each one uses up your plan. The usual limit is 60; leave it empty to go back to it.`, String(peerMax(p)), 'Save', v => call('setPeerMax', p.id, v ? Number(v) : null).catch(() => {}));
+  const now = openNow(p); let hours; const max = el('input', { type: 'text', inputMode: 'numeric', value: String(peerMax(p)), 'aria-label': 'Usual limit' }); const own = el('input', { type: 'text', inputMode: 'decimal', placeholder: '48', 'aria-label': 'Hours', onfocus: () => pick('own') }); const bad = el('p.error', { hidden: true, role: 'alert' });
+  const pick = v => { hours = v; for (const b of [...row.children, ever]) b.setAttribute('aria-checked', String(b.dataset.v === String(v))); ownLine.hidden = v !== 'own'; if (v === 'own' && document.activeElement !== own) own.focus(); };
+  const row = el('div.seg', { role: 'radiogroup', 'aria-label': 'No limit for' }, ...[['', now ? 'Leave it' : 'Off'], ['4', '4 h'], ['8', '8 h'], ['12', '12 h'], ['24', '24 h'], ['own', 'Other']].map(([v, name]) => el('button', { type: 'button', role: 'radio', 'data-v': v, 'aria-checked': 'false', onclick: () => pick(v) }, name)));
+  const ever = el('button.btn', { type: 'button', role: 'radio', 'data-v': '0', 'aria-checked': 'false' }, 'Until I turn it off'); ever.onclick = () => { pick('0'); };
+  const ownLine = el('label.line.hours', { hidden: true }, 'Hours from now, 720 at most', own);
+  const d = sheet(el('dialog.card.peers', {}, el('h3', {}, 'Messages without you'), el('p', {}, `The chats of "${p.name}" may send each other this many messages, answers included, before they wait for one from you. Every message uses up your plan.`),
+    el('form', { method: 'dialog', onsubmit: async e => {
+      e.preventDefault(); bad.hidden = true; const say = t => { bad.textContent = t; bad.hidden = false; }; const v = max.value.trim(), h = hours === 'own' ? Number(own.value.trim().replace(',', '.')) : Number(hours);
+      if (v && !/^\d+$/.test(v) || v && (+v < 1 || +v > 5000)) return say('The usual limit is a whole number from 1 to 5000.'); if (hours !== '' && hours !== '0' && !(h >= 0.25 && h <= 720)) return say('The time is between a quarter of an hour and 720 hours.');
+      try { if ((v ? Number(v) : 60) !== peerMax(p)) await api.call('setPeerMax', p.id, v ? Number(v) : null); if (hours !== '') await api.call('setPeerOpen', p.id, h); d.close(); } catch (x) { say(x.message); }
+    } }, el('label.line', {}, 'Usual limit (empty for 60)', max), el('div.line', {}, 'No limit for', row, ownLine, el('div.ever', {}, ever)), el('p.soft.small', {}, now ? `On now, ${openEnd(now)}, ${plural(openSent(now), 'message')} so far. A new time counts from now.` : 'Then the usual limit holds again and starts at zero. Your plan\'s own limits, approvals and blocks stay as they are.'), bad,
+    el('div.go', {}, el('button.btn.main', { type: 'submit' }, 'Save'), now ? el('button.btn', { type: 'button', onclick: () => call('setPeerOpen', p.id, null).then(() => d.close()) }, 'End it now') : null, el('button.btn', { type: 'button', onclick: () => d.close() }, 'Cancel')))));
+  pick('');
+}
+// In the project, while there is no limit: until when, how many messages so far, and a click to end it.
+let openTimer; function drawOpen() {
+  const p = project(), o = p && openNow(p); clearTimeout(openTimer); $('nolimit').hidden = !o; if (!o) return; if (o.until) openTimer = setTimeout(drawOpen, Math.min(o.until - Date.now() + 100, 3600e3));
+  $('nolimit').replaceChildren(icon('arrow-left-right'), el('span', {}, el('b', {}, `No message limit ${openEnd(o)}`), ` · ${plural(openSent(o), 'message')} so far`), ...some([can('chats', 'full') && !S.far ? el('button.btn', { onclick: () => call('setPeerOpen', p.id, null) }, 'End it now') : null]));
 }
 function projectMenu(e, p) {
   e.preventDefault(); const at = e.currentTarget; if (!can('chats', 'use')) return; const all = can('chats', 'full');
@@ -75,7 +95,7 @@ function projectMenu(e, p) {
     { name: 'Overview', note: p.brief ? 'Goal, milestones, to-dos, rules, blocks' : 'Keep track of it, and set blocks', run: () => S.proj === p.id ? setBoard(true) : (S.board = p.id, openProject(p.id)) },
     all && !S.far ? { name: 'Computers…', note: teamOf(p.id).length ? `This one and ${teamOf(p.id).map(x => x.name).join(', ')}` : 'Work on it with more than one', run: () => teamCard(p) } : null, all ? { name: 'Access…', note: projectMode(p).name, run: () => projectModeMenu(at, p) } : null,
     { name: 'Rename', run: () => dialogBox('Rename project', '', p.name, 'Rename', v => v && call('updateProject', p.id, { name: v })) }, { name: p.pinned ? 'Unpin' : 'Pin to top', run: () => call('updateProject', p.id, { pinned: !p.pinned }) }, all ? { name: 'Folders…', note: folderNote(p), run: () => folderMenu(at, p, true) } : null,
-    all && !S.far ? { name: 'Messages without you…', note: `Up to ${peerMax(p)} between its chats${p.peerMax || !p.peerHome ? '' : ', set at your other computer'}`, run: () => peerMenu(p) } : null,
+    all && !S.far ? { name: 'Messages without you…', note: openNow(p) ? `No limit ${openEnd(openNow(p))}` : `Up to ${peerMax(p)} between its chats${p.peerMax || !p.peerHome ? '' : ', set at your other computer'}`, run: () => peerMenu(p) } : null,
     ...['claude', 'gpt'].filter(many).map(ai => { const pin = accs(ai).find(a => a.id === p.accounts?.[ai])?.id; const set = id => call('updateProject', p.id, { accounts: { ...p.accounts, [ai]: id } });
       return { name: `${NAMES[ai]} account`, note: pin ? accName(ai, pin) : 'Same as everywhere', run: () => menu(at, [{ head: `${NAMES[ai]} account for this project` }, { name: 'Same as everywhere', on: !pin, run: () => set(null) }, ...accs(ai).map(a => ({ name: accName(ai, a.id), on: a.id === pin, run: () => set(a.id) }))]) }; }),
     !all ? null : { name: 'Remove project…', bad: true, run: () => dialogBox(`Remove "${p.name}"?`, 'Its chats are kept and move back to the ordinary list. Files are not touched.', null, 'Remove project', () => call('removeProject', p.id)) },

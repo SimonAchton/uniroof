@@ -317,7 +317,7 @@ function delta(id, text) {
 
 // --- header and composer ----------------------------------------------------------------------------------------
 function drawHead() {
-  $('members').hidden = !S.proj; if (S.proj) return drawProjectHead();
+  $('members').hidden = !S.proj; if (!S.proj) $('nolimit').hidden = true; if (S.proj) return drawProjectHead();
   const c = S.preview || chat(); if (!c) { $('head').replaceChildren(); return; }
   const up = S.chats.get(c.parent); const p = S.projects.get(c.projectId);
   $('head').className = who(c); $('head').replaceChildren(...some([up || p ? [el('button.crumb', { onclick: () => up ? open(up.id) : openProject(p.id) }, up ? up.title : p.name), el('span.soft', {}, '/')] : null, el('i'), el('h1', { title: c.title, ondblclick: () => !S.preview && can('chats', 'use') && rename(c) }, c.title), el('span.where', { title: c.cwd }, '\u200e' + (c.cwd || '')), el('span.grow'), S.preview || !can('chats', 'use') ? null : iconBtn('ellipsis', 'Chat options', e => chatMenu(e, c))]));
