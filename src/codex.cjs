@@ -135,10 +135,10 @@ class Codex {
   }
 
   // For the usage of the project. Helper agents are kept in a list of their own; what comes for another turn than the running one was used before.
-  spent(m, p, list, id, top) {
-    const u = this.hub.spend; if (!u) return; let t = list.get(p.threadId); if (!t) list.set(p.threadId, t = {}); if (m.method === 'turn/started' && top) t.turnId = p.turn.id; if (m.method === 'item/completed') { const i = p.item; u.gptItem(t, i); if (i.model) for (const x of i.receiverThreadIds || [i.agentThreadId]) if (x && !this.using.has(x)) this.using.set(x, i.model); } if (m.method !== 'thread/tokenUsage/updated') return;
+  spent(m, p, list, id, top) { this.hub.spend?.safe(() => {
+    const u = this.hub.spend; let t = list.get(p.threadId); if (!t) list.set(p.threadId, t = {}); if (m.method === 'turn/started' && top) t.turnId = p.turn.id; if (m.method === 'item/completed') { const i = p.item; u.gptItem(t, i); if (i.model) for (const x of i.receiverThreadIds || [i.agentThreadId]) if (x && !this.using.has(x)) this.using.set(x, i.model); } if (m.method !== 'thread/tokenUsage/updated') return;
     const c = this.hub.chat(id); u.gpt(c, t, p.tokenUsage, { sub: top && p.threadId, model: this.using.get(p.threadId) || t.model || top?.model || c.activeModel, idle: p.turnId !== t.turnId });
-  }
+  }); }
 
   // Things Codex asks of us: approvals, questions, tool confirmations.
   async request(m) {

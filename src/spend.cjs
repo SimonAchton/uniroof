@@ -21,16 +21,16 @@ function gptTokens(u) { const read = num(u.cachedInputTokens), w = num(u.cacheWr
 
 class Spend {
   constructor(hub, dir) {
-    this.hub = hub; this.dir = path.join(dir, 'usage'); fs.mkdirSync(this.dir, { recursive: true }); this.projects = new Map(); this.lines = 0; this.ready = new Map(); this.runs = new Map(); this.begun = new Set();
-    this.state = { since: Date.now(), last: {}, seen: {}, gone: {}, ...read(path.join(this.dir, 'state.json')) }; this.load(); this.save();
+    this.hub = hub; this.dir = path.join(dir, 'usage'); this.has = new Set(); this.projects = new Map(); this.lines = 0; this.ready = new Map(); this.runs = new Map(); this.begun = new Set();
+    this.state = { since: Date.now(), last: {}, seen: {}, gone: {}, ...read(path.join(this.dir, 'state.json')) }; this.safe(() => { fs.mkdirSync(this.dir, { recursive: true }); this.load(); }); this.save(); // no trouble with these files (a full disk) keeps the app from starting
     hub.on('closed', id => { if (!hub.chats.some(c => c.id === id)) return this.forget(id); const c = hub.chats.find(c => c.id === id); if (c && this.has.has(id)) { this.state.gone[id] = { title: c.title, ...(c.kind ? { kind: c.kind } : {}) }; } delete this.state.last[id]; delete this.state.seen[id]; this.save(); });
   }
   // --- keeping it ----------------------------------------------------------------------------------------------
   load() {
-    this.has = new Set(); const recent = dayOf(Date.now() - 40 * DAY).slice(0, 7);
+    const recent = dayOf(Date.now() - 40 * DAY).slice(0, 7);
     for (const n of fs.readdirSync(this.dir).filter(n => /^\d{4}-\d\d\.jsonl$/.test(n)).sort()) {
       const f = path.join(this.dir, n); const l = []; let lines = 0; for (const s of fs.readFileSync(f, 'utf8').split('\n')) { if (!s) continue; lines++; try { const r = JSON.parse(s); if (sound(r)) l.push(r); } catch { /* cut off by a crash */ } }
-      if (n.slice(0, 7) < recent) for (const r of l) r.d = r.d.slice(0, 7); this.fold(f, l, lines); for (const r of l) this.keep(r);
+      if (n.slice(0, 7) < recent) for (const r of l) r.d = r.d.slice(0, 7); for (const r of l) this.keep(r); this.safe(() => this.fold(f, l, lines));
     }
   }
   fold(f, l, lines) { const by = new Map(); for (const r of l) { const p = r.p || ''; if (!by.has(p)) by.set(p, new Rows()); by.get(p).add(r); } const out = [...by.values()].flatMap(r => r.list); if (lines > out.length + 500 || lines > out.length * 2) write(f, out.map(r => JSON.stringify(r) + '\n').join('')); }
